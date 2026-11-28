@@ -47,7 +47,7 @@ INSTANTIATE_SINGLETON_1(BattleGroundMgr);
 /***            BATTLEGROUND MANAGER                   ***/
 /*********************************************************/
 
-BattleGroundMgr::BattleGroundMgr() : m_arenaTesting(false), m_testing(false)
+BattleGroundMgr::BattleGroundMgr() : m_arenaTesting(false), m_testing(false), m_nextPvpStatsBattleGroundId(1)
 {
     for (uint8 i = BATTLEGROUND_TYPE_NONE; i < MAX_BATTLEGROUND_TYPE_ID; ++i)
         m_battleGrounds[i].clear();
@@ -515,6 +515,16 @@ void BattleGroundMgr::AddBattleGround(uint32 instanceId, BattleGroundTypeId bgTy
 }
 
 /**
+  Method that gets the first free id of pvpstats_battlegrounds, once at startup
+*/
+void BattleGroundMgr::LoadPvpStatsBattleGroundId()
+{
+    auto queryResult = CharacterDatabase.Query("SELECT MAX(id) FROM pvpstats_battlegrounds");
+    if (queryResult)
+        m_nextPvpStatsBattleGroundId = (*queryResult)[0].GetUInt64() + 1;
+}
+
+/**
   Method that loads battleground data from DB
 */
 void BattleGroundMgr::CreateInitialBattleGrounds()
@@ -840,14 +850,14 @@ void BattleGroundMgr::RewardArenaSeason(uint32 seasonId)
     });
 
     // Remove Gladiator, Duelist and Rival from every offline player
-    CharacterDatabase.PExecute("UPDATE characters a SET knownTitles="
-        "CONCAT(CAST(TRIM(SUBSTRING_INDEX(knownTitles, ' ', 1))  AS UNSIGNED) &~0xE0000000, ' ', SUBSTR(knownTitles, LOCATE(' ', knownTitles)))"
-        "WHERE(CAST(TRIM(SUBSTRING_INDEX(knownTitles, ' ', 1))  AS UNSIGNED) & 0xE0000000) != 0");
+    CharacterDatabase.PExecute("UPDATE characters SET knownTitles = "
+        _CONCAT3_("(CAST(TRIM(SUBSTR(knownTitles, 1, INSTR(knownTitles, ' ') - 1)) AS UNSIGNED) & ~0xE0000000)", "' '", "SUBSTR(knownTitles, INSTR(knownTitles, ' '))")
+        " WHERE INSTR(knownTitles, ' ') > 0 AND (CAST(TRIM(SUBSTR(knownTitles, 1, INSTR(knownTitles, ' ') - 1)) AS UNSIGNED) & 0xE0000000) != 0");
 
     // Remove Challenger from every offline player
-    CharacterDatabase.PExecute("UPDATE characters a SET knownTitles ="
-        "CONCAT(SUBSTRING_INDEX(knownTitles, ' ', 1), ' ', CAST(TRIM(SUBSTR(knownTitles, LOCATE(' ', knownTitles)))  AS UNSIGNED) &~0x00000001)"
-        "WHERE(CAST(TRIM(SUBSTR(knownTitles, LOCATE(' ', knownTitles)))  AS UNSIGNED) & 0x00000001) != 0");
+    CharacterDatabase.PExecute("UPDATE characters SET knownTitles = "
+        _CONCAT3_("SUBSTR(knownTitles, 1, INSTR(knownTitles, ' ') - 1)", "' '", "(CAST(TRIM(SUBSTR(knownTitles, INSTR(knownTitles, ' '))) AS UNSIGNED) & ~0x00000001)")
+        " WHERE INSTR(knownTitles, ' ') > 0 AND (CAST(TRIM(SUBSTR(knownTitles, INSTR(knownTitles, ' '))) AS UNSIGNED) & 0x00000001) != 0");
 
     CharacterDatabase.PExecute("UPDATE characters SET totalHonorPoints=4*arenaPoints,arenaPoints=0");
 

@@ -30,6 +30,7 @@
 #include "Warden/WardenWin.hpp"
 #include "Warden/WardenMac.hpp"
 #include "Warden/WardenScanMgr.hpp"
+#include "Warden/WardenModuleMgr.hpp"
 
 #include <memory>
 #include <sstream>
@@ -43,15 +44,30 @@
 
 namespace
 {
+// returns nullptr when this session runs without Warden
 Warden *CreateWarden(WorldSession *session, const BigNumber &K, NamreebAnticheat::SessionAnticheat *anticheat)
 {
+    if (!sAnticheatConfig.EnableWarden())
+        return nullptr;
+
     Warden* warden;
     ClientOSType os = session->GetOS();
 
     if (os == CLIENT_OS_MAC)
+    {
+        // a PPC client runs Warden without a module
+        if (session->GetPlatform() == CLIENT_PLATFORM_X86 && !sWardenModuleMgr.HasMacModule())
+            return nullptr;
+
         warden = new WardenMac(session, K, anticheat);
+    }
     else if (os == CLIENT_OS_WIN)
+    {
+        if (!sWardenModuleMgr.HasWindowsModule())
+            return nullptr;
+
         warden = new WardenWin(session, K, anticheat);
+    }
     else
     {
         anticheat->RecordCheatInternal(NamreebAnticheat::CheatType::CHEAT_TYPE_WARDEN, "Unknown client operating system");
@@ -110,7 +126,7 @@ std::string ActionMaskToString(uint32 actionMask)
         r << "Silence, ";
 
     auto ret = r.str();
-    if (ret[ret.length() - 2] == ',')
+    if (ret.length() >= 2 && ret[ret.length() - 2] == ',')
         ret = ret.substr(0, ret.length() - 2);
 
     return ret;
@@ -151,7 +167,7 @@ void LogCheat(WorldSession *session, uint32 actionMask, const std::string &info)
     else
         stmt.addUInt32(0);
 
-    stmt.addUInt8(actionMask);
+    stmt.addUInt32(actionMask);
     stmt.addString(name);
     stmt.addString(info);
 
@@ -222,11 +238,22 @@ void AnticheatLib::Reload()
     // will affect how the database data is interpreted (i.e. normalization of antispam blacklist entries)
     sAnticheatConfig.loadConfigSettings();
 
-    sLog.outString("Loading antispam system...");
-    sAntispamMgr.LoadFromDB();
+    // Also gates ValidateGuildName (guild/petition name blacklist check, Guild.cpp / PetitionsHandler.cpp):
+    // it has no switch of its own.
+    if (sAnticheatConfig.EnableAntispam())
+    {
+        sLog.outString("Loading antispam system...");
+        sAntispamMgr.LoadFromDB();
+    }
 
-    sLog.outString("Loading Warden scan database...");
-    sWardenScanMgr.loadFromDB();
+    // No Warden object is created per session when anticheat is disabled (NewSession returns
+    // NullSessionAnticheat) or when Warden is disabled (CreateWarden returns nullptr), so there is
+    // nothing to use these scan definitions for.
+    if (sAnticheatConfig.EnableAnticheat() && sAnticheatConfig.EnableWarden())
+    {
+        sLog.outString("Loading Warden scan database...");
+        sWardenScanMgr.loadFromDB();
+    }
 }
 
 void AnticheatLib::Initialize()
@@ -236,6 +263,10 @@ void AnticheatLib::Initialize()
     // these should be loaded only on startup since they wont change without a recompile anyway
     sLog.outString("Loading scripted Warden scans...");
     Warden::LoadScriptedScans();
+
+    // loaded only on startup, before any session exists: each Warden keeps a pointer to its module
+    if (sAnticheatConfig.EnableAnticheat() && sAnticheatConfig.EnableWarden())
+        sWardenModuleMgr.Load();
 }
 
 std::unique_ptr<SessionAnticheatInterface> AnticheatLib::NewSession(WorldSession *session, const BigNumber &K)
@@ -562,14 +593,14 @@ bool AnticheatLib::ChatCommand(ChatHandler *handler, const std::string &origArgs
         {
             session->SetAccountFlags(flags | ACCOUNT_FLAG_SHOW_ANTICHEAT);
             LoginDatabase.PExecute("UPDATE account SET flags = flags | 0x%x WHERE id = %u",
-                session->GetAccountId(), ACCOUNT_FLAG_SHOW_ANTICHEAT);
+                ACCOUNT_FLAG_SHOW_ANTICHEAT, session->GetAccountId());
             handler->SendSysMessage("Anticheat messages will be shown");
         }
         else
         {
             session->SetAccountFlags(flags & ~ACCOUNT_FLAG_SHOW_ANTICHEAT);
             LoginDatabase.PExecute("UPDATE account SET flags = flags & ~0x%x WHERE id = %u",
-                session->GetAccountId(), ACCOUNT_FLAG_SHOW_ANTICHEAT);
+                ACCOUNT_FLAG_SHOW_ANTICHEAT, session->GetAccountId());
             handler->SendSysMessage("Anticheat messages will be hidden");
         }
 
@@ -591,14 +622,14 @@ bool AnticheatLib::ChatCommand(ChatHandler *handler, const std::string &origArgs
         {
             session->SetAccountFlags(flags | ACCOUNT_FLAG_SHOW_ANTISPAM);
             LoginDatabase.PExecute("UPDATE account SET flags = flags | 0x%x WHERE id = %u",
-                session->GetAccountId(), ACCOUNT_FLAG_SHOW_ANTISPAM);
+                ACCOUNT_FLAG_SHOW_ANTISPAM, session->GetAccountId());
             handler->SendSysMessage("Antispam messages will be shown");
         }
         else
         {
             session->SetAccountFlags(flags & ~ACCOUNT_FLAG_SHOW_ANTISPAM);
             LoginDatabase.PExecute("UPDATE account SET flags = flags & ~0x%x WHERE id = %u",
-                session->GetAccountId(), ACCOUNT_FLAG_SHOW_ANTISPAM);
+                ACCOUNT_FLAG_SHOW_ANTISPAM, session->GetAccountId());
             handler->SendSysMessage("Antispam messages will be hidden");
         }
 
@@ -767,7 +798,8 @@ void SessionAnticheat::Update(uint32 diff)
     if (!sAnticheatConfig.EnableAnticheat())
         return;
 
-    _warden->Update(diff);
+    if (_warden)
+        _warden->Update(diff);
 
     if (_tickTimer > diff)
         _tickTimer -= diff;
@@ -776,7 +808,7 @@ void SessionAnticheat::Update(uint32 diff)
         // reset per-tick values
         if (_movementData)
         {
-            _movementData->CheckExpiredOrders(_session->GetLatency());
+            _movementData->CheckExpiredOrders(_session->GetLatency(), AnticheatUpdateInterval);
             _movementData->overSpeedDistanceTick = 0.f;
         }
 
@@ -788,7 +820,10 @@ void SessionAnticheat::Update(uint32 diff)
 
 void SessionAnticheat::SendCharEnum(WorldPacket &&packet)
 {
-    _warden->SetCharEnumPacket(std::move(packet));
+    if (_warden)
+        _warden->SetCharEnumPacket(std::move(packet));
+    else
+        _session->SendPacket(packet, true);
 }
 
 bool SessionAnticheat::IsSilenced() const
@@ -838,7 +873,8 @@ void SessionAnticheat::SendPlayerInfo(ChatHandler *handler) const
         handler->PSendSysMessage("OS: %s Build: %u Fingerprint: 0x%x Local IP: %s",
             _session->GetOS() == CLIENT_OS_WIN ? "Win" : "Mac", _session->GetGameBuild(), _fingerprint, _session->GetLocalAddress().c_str());
 
-    _warden->SendPlayerInfo(handler, includeFingerprint);
+    if (_warden)
+        _warden->SendPlayerInfo(handler, includeFingerprint);
 }
 
 void SessionAnticheat::SendCheatInfo(ChatHandler *handler) const
@@ -914,7 +950,7 @@ void SessionAnticheat::RecordCheat(uint32 actionMask, const char *detector, cons
         {
             // ACCOUNT FLAGS
             LoginDatabase.PExecute("UPDATE account SET flags = flags | 0x%x WHERE id = %u",
-                _session->GetAccountId(), ACCOUNT_FLAG_SILENCED);
+                ACCOUNT_FLAG_SILENCED, _session->GetAccountId());
 
             _session->AddAccountFlag(ACCOUNT_FLAG_SILENCED);
         }
@@ -1009,9 +1045,16 @@ void SessionAnticheat::OrderAck(uint16 opcode, uint32 counter)
         _movementData->OrderAck(opcode, counter);
 }
 
+void SessionAnticheat::CharmedAction(uint16 opcode)
+{
+    if (sAnticheatConfig.IsEnabled(CHEAT_TYPE_CHARMED_ACTION))
+        RecordCheatInternal(CHEAT_TYPE_CHARMED_ACTION, "%s while charmed", LookupOpcodeName(opcode));
+}
+
 void SessionAnticheat::WardenPacket(WorldPacket &packet)
 {
-    _warden->HandlePacket(packet);
+    if (_warden)
+        _warden->HandlePacket(packet);
 }
 
 void SessionAnticheat::AutoReply(const std::string &msg)

@@ -84,11 +84,11 @@ Guild::Guild()
     m_Name.clear();
     GINFO.clear();
     MOTD.clear();
-    m_EmblemStyle = 0;
-    m_EmblemColor = 0;
-    m_BorderStyle = 0;
-    m_BorderColor = 0;
-    m_BackgroundColor = 0;
+    m_EmblemStyle = GUILD_EMBLEM_NONE;
+    m_EmblemColor = GUILD_EMBLEM_NONE;
+    m_BorderStyle = GUILD_EMBLEM_NONE;
+    m_BorderColor = GUILD_EMBLEM_NONE;
+    m_BackgroundColor = GUILD_EMBLEM_NONE;
     m_accountsNumber = 0;
 
     m_CreatedYear = 0;
@@ -152,8 +152,9 @@ bool Guild::Create(Player* leader, std::string gname)
     // CharacterDatabase.PExecute("DELETE FROM guild WHERE guildid='%u'", Id); - MAX(guildid)+1 not exist
     CharacterDatabase.PExecute("DELETE FROM guild_member WHERE guildid='%u'", m_Id);
     CharacterDatabase.PExecute("INSERT INTO guild (guildid,name,leaderguid,info,motd,createdate,EmblemStyle,EmblemColor,BorderStyle,BorderColor,BackgroundColor,BankMoney) "
-                               "VALUES('%u','%s','%u', '%s', '%s','" UI64FMTD "','%u','%u','%u','%u','%u','" UI64FMTD "')",
-                               m_Id, gname.c_str(), m_LeaderGuid.GetCounter(), dbGINFO.c_str(), dbMOTD.c_str(), uint64(now), m_EmblemStyle, m_EmblemColor, m_BorderStyle, m_BorderColor, m_BackgroundColor, m_GuildBankMoney);
+                               "VALUES('%u','%s','%u', '%s', '%s','" UI64FMTD "','%i','%i','%i','%i','%i','" UI64FMTD "')",
+                               m_Id, gname.c_str(), m_LeaderGuid.GetCounter(), dbGINFO.c_str(), dbMOTD.c_str(), uint64(now),
+                               int32(m_EmblemStyle), int32(m_EmblemColor), int32(m_BorderStyle), int32(m_BorderColor), int32(m_BackgroundColor), m_GuildBankMoney);
     CharacterDatabase.CommitTransaction();
 
     CreateDefaultGuildRanks(lSession->GetSessionDbLocaleIndex());
@@ -225,7 +226,7 @@ bool Guild::AddMember(ObjectGuid plGuid, uint32 plRank)
         newmember.accountId = fields[5].GetInt32();
 
         if (newmember.Level < 1 || newmember.Class < 1 ||
-                !((1 << (newmember.Class - 1)) & CLASSMASK_ALL_PLAYABLE))
+                !(convertEnumToFlag(newmember.Class) & CLASSMASK_ALL_PLAYABLE))
         {
             sLog.outError("%s has a broken data in field `characters` table, cannot add him to guild.", plGuid.GetString().c_str());
             return false;
@@ -484,7 +485,7 @@ bool Guild::LoadMembersFromDB(QueryResult* guildMembersResult)
             // the zone through xy coords .. this is a bit redundant, but shouldn't be called often
             newmember.ZoneId = Player::GetZoneIdFromDB(newmember.guid);
         }
-        if (!((1 << (newmember.Class - 1)) & CLASSMASK_ALL_PLAYABLE)) // can be at broken `class` field
+        if (!(convertEnumToFlag(newmember.Class) & CLASSMASK_ALL_PLAYABLE)) // can be at broken `class` field
         {
             sLog.outError("%s has a broken data in field `characters`.`class`, deleting him from guild!", newmember.guid.GetString().c_str());
             CharacterDatabase.PExecute("DELETE FROM guild_member WHERE guid = '%u'", lowguid);
@@ -1987,7 +1988,6 @@ void Guild::SwapItems(Player* pl, uint8 BankTab, uint8 BankTabSlot, uint8 BankTa
         if (BankTab != BankTabDst)
             LogBankEvent(GUILD_BANK_LOG_MOVE_ITEM, BankTab, pl->GetGUIDLow(), pItemSrc->GetEntry(), SplitedAmount, BankTabDst);
 
-        pl->ItemRemovedQuestCheck(pItemSrc->GetEntry(), SplitedAmount);
         pItemSrc->SetCount(pItemSrc->GetCount() - SplitedAmount);
         pItemSrc->FSetState(ITEM_CHANGED);
         pItemSrc->SaveToDB();                               // not in inventory and can be save standalone
@@ -2085,10 +2085,11 @@ void Guild::MoveFromBankToChar(Player* pl, uint8 BankTab, uint8 BankTabSlot, uin
         }
 
         ItemPosCountVec dest;
-        InventoryResult msg = pl->CanStoreItem(PlayerBag, PlayerSlot, dest, pNewItem, false);
+        uint8 bagSlot = 0;
+        InventoryResult msg = pl->CanStoreItem(PlayerBag, PlayerSlot, dest, pNewItem, bagSlot, false);
         if (msg != EQUIP_ERR_OK)
         {
-            pl->SendEquipError(msg, pNewItem, nullptr);
+            pl->SendEquipError(msg, pNewItem, nullptr, bagSlot);
             delete pNewItem;
             return;
         }
@@ -2116,7 +2117,8 @@ void Guild::MoveFromBankToChar(Player* pl, uint8 BankTab, uint8 BankTabSlot, uin
     else                                                    // Bank -> Char swap with slot (move)
     {
         ItemPosCountVec dest;
-        InventoryResult msg = pl->CanStoreItem(PlayerBag, PlayerSlot, dest, pItemBank, false);
+        uint8 bagSlot = 0;
+        InventoryResult msg = pl->CanStoreItem(PlayerBag, PlayerSlot, dest, pItemBank, bagSlot, false);
         if (msg == EQUIP_ERR_OK)                            // merge case
         {
             // check source pos rights (item moved to inventory)
@@ -2150,10 +2152,10 @@ void Guild::MoveFromBankToChar(Player* pl, uint8 BankTab, uint8 BankTabSlot, uin
             }
 
             ItemPosCountVec iDest;
-            msg = pl->CanStoreItem(PlayerBag, PlayerSlot, iDest, pItemBank, true);
+            msg = pl->CanStoreItem(PlayerBag, PlayerSlot, iDest, pItemBank, bagSlot, true);
             if (msg != EQUIP_ERR_OK)
             {
-                pl->SendEquipError(msg, pItemBank, nullptr);
+                pl->SendEquipError(msg, pItemBank, nullptr, bagSlot);
                 return;
             }
 
@@ -2301,12 +2303,13 @@ void Guild::MoveFromCharToBank(Player* pl, uint8 PlayerBag, uint8 PlayerSlot, ui
         else                                                // Char <-> Bank swap items (posible nullptr bank item)
         {
             ItemPosCountVec iDest;
+            uint8 bagSlot = 0;
             if (pItemBank)
             {
-                msg = pl->CanStoreItem(PlayerBag, PlayerSlot, iDest, pItemBank, true);
+                msg = pl->CanStoreItem(PlayerBag, PlayerSlot, iDest, pItemBank, bagSlot, true);
                 if (msg != EQUIP_ERR_OK)
                 {
-                    pl->SendEquipError(msg, pItemBank, nullptr);
+                    pl->SendEquipError(msg, pItemBank, nullptr, bagSlot);
                     return;
                 }
             }

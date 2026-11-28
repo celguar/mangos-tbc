@@ -38,6 +38,7 @@
 #include "Globals/GraveyardManager.h"
 #include "Maps/SpawnManager.h"
 #include "Maps/MapDataContainer.h"
+#include "Maps/MapGuidAllocator.h"
 #include "Util/UniqueTrackablePtr.h"
 #include "World/WorldStateVariableManager.h"
 
@@ -159,6 +160,7 @@ struct ZoneDynamicInfo
 #endif
 
 #define MIN_UNLOAD_DELAY      1                             // immediate unload
+#define UPDATE_TICK         400
 
 typedef std::unordered_map<uint32 /*zoneId*/, ZoneDynamicInfo> ZoneDynamicInfoMap;
 
@@ -183,7 +185,7 @@ class Map : public GridRefManager<NGridType>
             return false;
         }
 
-        virtual void Initialize(bool loadInstanceData = true);
+        virtual void Initialize(std::mutex* mmapMutex, bool loadInstanceData = true);
 
         virtual bool Add(Player*);
         virtual void Remove(Player*, bool);
@@ -194,6 +196,8 @@ class Map : public GridRefManager<NGridType>
 
         void VisitNearbyCellsOf(WorldObject* obj, TypeContainerVisitor<MaNGOS::ObjectUpdater, GridTypeMapContainer> &gridVisitor, TypeContainerVisitor<MaNGOS::ObjectUpdater, WorldTypeMapContainer> &worldVisitor);
         virtual void Update(const uint32&);
+
+        uint64 PerformObjectUpdate(uint32 t_diff, WorldObjectUnSet& objToUpdate);
 
         void MessageBroadcast(Player const*, WorldPacket const&, bool to_self);
         void MessageBroadcast(WorldObject const*, WorldPacket const&);
@@ -212,6 +216,7 @@ class Map : public GridRefManager<NGridType>
         float GetVisibilityDistance() const { return m_VisibleDistance; }
         // function for setting up visibility distance for maps on per-type/per-Id basis
         virtual void InitVisibilityDistance();
+        void VisiblityDistanceChanged(WorldObject* obj, float oldVisibility, VisibilityDistanceType newVisiblity);
 
         void PlayerRelocation(Player*, float x, float y, float z, float orientation);
         void CreatureRelocation(Creature* creature, float x, float y, float z, float ang);
@@ -234,6 +239,7 @@ class Map : public GridRefManager<NGridType>
         bool GetUnloadLock(const GridPair& p) const { return getNGrid(p.x_coord, p.y_coord)->getUnloadLock(); }
         void SetUnloadLock(const GridPair& p, bool on) { getNGrid(p.x_coord, p.y_coord)->setUnloadExplicitLock(on); }
         void ForceLoadGrid(float x, float y);
+        void LoadGrid(float x, float y);
         bool UnloadGrid(const uint32& x, const uint32& y, bool pForce);
         virtual void UnloadAll(bool pForce);
 
@@ -289,8 +295,8 @@ class Map : public GridRefManager<NGridType>
         MapPersistentState* GetPersistentState() const { return m_persistentState; }
 
         void AddObjectToRemoveList(WorldObject* obj);
-
-        void UpdateObjectVisibility(WorldObject* obj, Cell cell, const CellPair& cellpair);
+        void RemoveObjectFromRemoveList(WorldObject* obj);
+        bool IsInRemoveList(WorldObject* obj) const;
 
         void resetMarkedCells() { marked_cells.reset(); }
         bool isCellMarked(uint32 pCellId) const { return marked_cells.test(pCellId); }
@@ -362,19 +368,22 @@ class Map : public GridRefManager<NGridType>
         MapStoredObjectTypesContainer& GetObjectsStore() { return m_objectsStore; }
         std::map<uint32, uint32>& GetTempCreatures() { return m_tempCreatures; }
         std::map<uint32, uint32>& GetTempPets() { return m_tempPets; }
+        
+        // schedule for update object create change
+        void AddUpdateCreateObject(Object* obj) { m_objectsToClientCreateUpdate.insert({ obj, obj->GetObjectGuid() }); }
+        void RemoveUpdateCreateObject(Object* obj) { m_objectsToClientCreateUpdate.erase({ obj, obj->GetObjectGuid() }); }
+        // schedule for update object values change
+        void AddUpdateObject(Object* obj) { m_objectsToClientUpdate.insert(obj); }
+        void RemoveUpdateObject(Object* obj) { m_objectsToClientUpdate.erase(obj); }
+        // schedule for update object visibility change
+        void AddUpdateMovementObject(Object* obj) { m_objectsToClientMovementUpdate.insert(obj); }
+        void RemoveUpdateMovementObject(Object* obj) { m_objectsToClientMovementUpdate.erase(obj); }
 
-        void AddUpdateObject(Object* obj)
-        {
-            i_objectsToClientUpdate.insert(obj);
-        }
+        void AddCameraToWorld(WorldObject* obj);
 
-        void RemoveUpdateObject(Object* obj)
-        {
-            i_objectsToClientUpdate.erase(obj);
-        }
-
-        // DynObjects currently
-        uint32 GenerateLocalLowGuid(HighGuid guidhigh);
+        // entry: the one written in the guid (the pet number for pets), not used for dynamic objects
+        // Stops the server if no counter is free for this entry after a full round (see MapGuidAllocator)
+        uint32 GenerateLocalLowGuid(HighGuid guidhigh, uint32 entry = 0);
 
         // get corresponding TerrainData object for this particular map
         const TerrainInfo* GetTerrain() const { return m_TerrainData; }
@@ -493,15 +502,27 @@ class Map : public GridRefManager<NGridType>
         void ClearBuffs(Player* player, Map* map);
         //End Solocraft Functions
 
+        bool IsUpdateObjectTick() const;
+        bool IsStealthTick() const;
+
+        void AddWaypointingNpc(Unit* npc);
+        void RemoveWaypointingNpc(Unit* npc);
+
+        // the group loot rolls of this loot target are updated by the map until they end
+        void AddRollingLoot(ObjectGuid const& lootTargetGuid) { m_rollingLoots.insert(lootTargetGuid); }
+        void ResendLootRollsTo(Player const* player);
+
+        void UpdateInfinite(Player& player) const;
     private:
         void LoadMapAndVMap(int gx, int gy);
 
         void SetTimer(uint32 t) { i_gridExpiry = t < MIN_GRID_DELAY ? MIN_GRID_DELAY : t; }
 
-        void SendInitSelf(Player* player) const;
+        void SendInitBeforeGrid(Player* player, UpdateData& updateData) const;
+        void SendInitSelf(Player* player, UpdateData& updateData) const;
 
-        void SendInitTransports(Player* player) const;
-        void SendRemoveTransports(Player* player) const;
+        void SendInitInfiniteObjects(Player* player, UpdateData& updateData) const;
+        void SendRemoveInfinite(Player* player) const;
         void LoadTransports();
 
         bool CreatureCellRelocation(Creature* c, const Cell& new_cell);
@@ -526,8 +547,18 @@ class Map : public GridRefManager<NGridType>
         void setNGrid(NGridType* grid, uint32 x, uint32 y);
         void ScriptsProcess();
 
+        void UpdateVisibility();
+        void UpdateRollingLoots();
         void SendObjectUpdates();
-        std::set<Object*> i_objectsToClientUpdate;
+        std::set<Object*> m_objectsToClientUpdate;
+        std::set<std::pair<Object*, ObjectGuid>> m_objectsToClientCreateUpdate;
+        std::set<Object*> m_objectsToClientMovementUpdate;
+        std::vector<std::pair<uint32, Object*>> m_visibilityCheckedObjects; // carrier depth and object, checked at this tick
+
+        std::set<WorldObject*> m_largeObjects;
+        std::set<WorldObject*> m_infiniteObjects;
+        std::set<Unit*> m_waypointingNpcs;
+        GuidSet m_rollingLoots;                             // loot targets with a group loot roll running
 
     protected:
         MapEntry const* i_mapEntry;
@@ -536,6 +567,8 @@ class Map : public GridRefManager<NGridType>
         uint32 i_InstanceId;
         MaNGOS::unique_weak_ptr<Map> m_weakRef;
         uint32 m_unloadTimer;
+        uint32 m_clientUpdateTimer;
+        uint32 m_clientUpdateTick;
         float m_VisibleDistance;
         MapPersistentState* m_persistentState;
 
@@ -578,11 +611,11 @@ class Map : public GridRefManager<NGridType>
         uint32 i_script_id;
 
         // Map local low guid counters
-        ObjectGuidGenerator<HIGHGUID_UNIT> m_CreatureGuids;
-        ObjectGuidGenerator<HIGHGUID_GAMEOBJECT> m_GameObjectGuids;
+        MapGuidAllocator m_CreatureGuids;
+        MapGuidAllocator m_GameObjectGuids;
         ObjectGuidGenerator<HIGHGUID_TRANSPORT> m_transportGuids;
-        ObjectGuidGenerator<HIGHGUID_DYNAMICOBJECT> m_DynObjectGuids;
-        ObjectGuidGenerator<HIGHGUID_PET> m_PetGuids;
+        MapGuidAllocator m_DynObjectGuids;
+        MapGuidAllocator m_PetGuids;
 
         // Type specific code for add/remove to/from grid
         template<class T>
@@ -681,7 +714,7 @@ class BattleGroundMap : public Map
         BattleGroundMap(uint32 id, time_t, uint32 InstanceId, uint8 spawnMode);
         ~BattleGroundMap();
 
-        virtual void Initialize(bool) override;
+        virtual void Initialize(std::mutex* mmapMutex, bool) override;
         void Update(const uint32&) override;
         bool Add(Player*) override;
         void Remove(Player*, bool) override;

@@ -44,7 +44,8 @@ void WorldSession::SendTradeStatus(TradeStatusInfo const& info) const
             break;
         case TRADE_STATUS_CLOSE_WINDOW:
             data << uint32(info.Result);                    // InventoryResult
-            data << uint8(info.IsTargetResult);             // bool isTargetError; used for: EQUIP_ERR_BAG_FULL, EQUIP_ERR_CANT_CARRY_MORE_OF_THIS, EQUIP_ERR_MISSING_REAGENT, EQUIP_ERR_ITEM_MAX_LIMIT_CATEGORY_COUNT_EXCEEDED
+            // the client reads this flag as "you" for EQUIP_ERR_BAG_FULL, but as "your trade partner" for EQUIP_ERR_CANT_CARRY_MORE_OF_THIS
+            data << uint8(info.Result == EQUIP_ERR_BAG_FULL ? !info.IsTargetResult : info.IsTargetResult);
             data << uint32(info.ItemLimitCategoryId);       // ItemLimitCategory.dbc entry
             break;
         case TRADE_STATUS_WRONG_REALM:
@@ -76,8 +77,8 @@ void WorldSession::SendUpdateTrade(bool trader_state /*= true*/) const
     WorldPacket data(SMSG_TRADE_STATUS_EXTENDED, (100));    // guess size
     data << uint8(trader_state ? 1 : 0);                    // send trader or own trade windows state (last need for proper show spell apply to non-trade slot)
     data << uint32(0);                                      // CGTradeInfo::m_tradeID
-    data << uint32(TRADE_SLOT_COUNT);                       // trade slots count/number?, = next field in most cases
-    data << uint32(TRADE_SLOT_COUNT);                       // trade slots count/number?, = prev field in most cases
+    data << uint32(view_trade->GetClientStateIndex());      // the client ignores an update of its own offer older than its last change
+    data << uint32(view_trade->GetServerStateIndex());      // the trader's client sends it back in CMSG_ACCEPT_TRADE
     data << uint32(view_trade->GetMoney());                 // trader gold
     data << uint32(view_trade->GetSpell());                 // spell casted on lowest slot item
 
@@ -130,8 +131,9 @@ void WorldSession::moveItems(Item* myItems[], Item* hisItems[])
     {
         ItemPosCountVec traderDst;
         ItemPosCountVec playerDst;
-        bool traderCanTrade = (myItems[i] == nullptr || trader->CanStoreItem(NULL_BAG, NULL_SLOT, traderDst, myItems[i], false) == EQUIP_ERR_OK);
-        bool playerCanTrade = (hisItems[i] == nullptr || _player->CanStoreItem(NULL_BAG, NULL_SLOT, playerDst, hisItems[i], false) == EQUIP_ERR_OK);
+        uint8 bagSlot = 0;
+        bool traderCanTrade = (myItems[i] == nullptr || trader->CanStoreItem(NULL_BAG, NULL_SLOT, traderDst, myItems[i], bagSlot, false) == EQUIP_ERR_OK);
+        bool playerCanTrade = (hisItems[i] == nullptr || _player->CanStoreItem(NULL_BAG, NULL_SLOT, playerDst, hisItems[i], bagSlot, false) == EQUIP_ERR_OK);
         if (traderCanTrade && playerCanTrade)
         {
             // Ok, if trade item exists and can be stored
@@ -175,9 +177,10 @@ void WorldSession::moveItems(Item* myItems[], Item* hisItems[])
             // return the already removed items to the original owner
             if (myItems[i])
             {
+                uint8 bagSlot = 0;
                 if (!traderCanTrade)
                     sLog.outError("trader can't store item: %s", myItems[i]->GetGuidStr().c_str());
-                if (_player->CanStoreItem(NULL_BAG, NULL_SLOT, playerDst, myItems[i], false) == EQUIP_ERR_OK)
+                if (_player->CanStoreItem(NULL_BAG, NULL_SLOT, playerDst, myItems[i], bagSlot, false) == EQUIP_ERR_OK)
                     _player->MoveItemToInventory(playerDst, myItems[i], true, true);
                 else
                     sLog.outError("player can't take item back: %s", myItems[i]->GetGuidStr().c_str());
@@ -185,9 +188,10 @@ void WorldSession::moveItems(Item* myItems[], Item* hisItems[])
             // return the already removed items to the original owner
             if (hisItems[i])
             {
+                uint8 bagSlot = 0;
                 if (!playerCanTrade)
                     sLog.outError("player can't store item: %s", hisItems[i]->GetGuidStr().c_str());
-                if (trader->CanStoreItem(NULL_BAG, NULL_SLOT, traderDst, hisItems[i], false) == EQUIP_ERR_OK)
+                if (trader->CanStoreItem(NULL_BAG, NULL_SLOT, traderDst, hisItems[i], bagSlot, false) == EQUIP_ERR_OK)
                     trader->MoveItemToInventory(traderDst, hisItems[i], true, true);
                 else
                     sLog.outError("trader can't take item back: %s", hisItems[i]->GetGuidStr().c_str());
@@ -242,7 +246,8 @@ static void clearAcceptTradeMode(Item** myItems, Item** hisItems)
 
 void WorldSession::HandleAcceptTradeOpcode(WorldPacket& recvPacket)
 {
-    recvPacket.read_skip<uint32>();
+    uint32 stateIndex;
+    recvPacket >> stateIndex;                               // the version of the trader's offer that the player accepts
 
     TradeData* my_trade = _player->m_trade;
     if (!my_trade)
@@ -259,6 +264,13 @@ void WorldSession::HandleAcceptTradeOpcode(WorldPacket& recvPacket)
 
     // set before checks to properly undo at problems (it already set in to client)
     my_trade->SetAccepted(true);
+
+    // the trader changed the offer after the player's client last received it
+    if (stateIndex != his_trade->GetServerStateIndex())
+    {
+        my_trade->SetAccepted(false);
+        return;
+    }
 
     TradeStatusInfo info;
     if (!_player->IsWithinDistInMap(trader, TRADE_DISTANCE, false))
@@ -413,11 +425,18 @@ void WorldSession::HandleAcceptTradeOpcode(WorldPacket& recvPacket)
             clearAcceptTradeMode(my_trade, his_trade);
 
             myCanCompleteInfo.Status = TRADE_STATUS_CLOSE_WINDOW;
-            trader->GetSession()->SendTradeStatus(myCanCompleteInfo);
-            myCanCompleteInfo.IsTargetResult = true;
             SendTradeStatus(myCanCompleteInfo);
-            my_trade->SetAccepted(false);
-            his_trade->SetAccepted(false);
+            myCanCompleteInfo.IsTargetResult = true;
+            trader->GetSession()->SendTradeStatus(myCanCompleteInfo);
+
+            delete my_spell;
+            delete his_spell;
+
+            // the client closes both windows on this status, so the trade ends here
+            delete _player->m_trade;
+            _player->m_trade = nullptr;
+            delete trader->m_trade;
+            trader->m_trade = nullptr;
             return;
         }
         if (hisCanCompleteInfo.Result != EQUIP_ERR_OK)
@@ -425,11 +444,18 @@ void WorldSession::HandleAcceptTradeOpcode(WorldPacket& recvPacket)
             clearAcceptTradeMode(my_trade, his_trade);
 
             hisCanCompleteInfo.Status = TRADE_STATUS_CLOSE_WINDOW;
-            SendTradeStatus(hisCanCompleteInfo);
-            hisCanCompleteInfo.IsTargetResult = true;
             trader->GetSession()->SendTradeStatus(hisCanCompleteInfo);
-            my_trade->SetAccepted(false);
-            his_trade->SetAccepted(false);
+            hisCanCompleteInfo.IsTargetResult = true;
+            SendTradeStatus(hisCanCompleteInfo);
+
+            delete my_spell;
+            delete his_spell;
+
+            // the client closes both windows on this status, so the trade ends here
+            delete _player->m_trade;
+            _player->m_trade = nullptr;
+            delete trader->m_trade;
+            trader->m_trade = nullptr;
             return;
         }
 
@@ -518,8 +544,12 @@ void WorldSession::HandleUnacceptTradeOpcode(WorldPacket& /*recvPacket*/)
 void WorldSession::HandleBeginTradeOpcode(WorldPacket& /*recvPacket*/)
 {
     TradeData* my_trade = _player->m_trade;
-    if (!my_trade)
+    // opening an already open trade window makes the client close it and clear its offer, which leaves the offered items locked
+    if (!my_trade || my_trade->IsWindowOpen())
         return;
+
+    my_trade->SetWindowOpen();
+    my_trade->GetTraderData()->SetWindowOpen();
 
     TradeStatusInfo info;
     info.Status = TRADE_STATUS_OPEN_WINDOW;
@@ -659,6 +689,8 @@ void WorldSession::HandleSetTradeGoldOpcode(WorldPacket& recvPacket)
     if (!my_trade)
         return;
 
+    my_trade->UpdateClientStateIndex();
+
     // gold can be incorrect, but this is checked at trade finished.
     my_trade->SetMoney(gold);
 }
@@ -677,6 +709,8 @@ void WorldSession::HandleSetTradeItemOpcode(WorldPacket& recvPacket)
     TradeData* my_trade = _player->m_trade;
     if (!my_trade)
         return;
+
+    my_trade->UpdateClientStateIndex();
 
     TradeStatusInfo info;
     // invalid slot number
@@ -716,6 +750,8 @@ void WorldSession::HandleClearTradeItemOpcode(WorldPacket& recvPacket)
     TradeData* my_trade = _player->m_trade;
     if (!my_trade)
         return;
+
+    my_trade->UpdateClientStateIndex();
 
     // invalid slot number
     if (tradeSlot >= TRADE_SLOT_COUNT)

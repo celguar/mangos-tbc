@@ -72,7 +72,7 @@ enum SpellNotifyPushType
     PUSH_TARGET_CENTER
 };
 
-enum CheckException
+enum class CheckException
 {
     EXCEPTION_NONE,
     EXCEPTION_MAGNET,
@@ -112,6 +112,7 @@ class SpellCastTargets
             m_unitTarget = target.m_unitTarget;
             m_itemTarget = target.m_itemTarget;
             m_GOTarget   = target.m_GOTarget;
+            m_CorpseTarget = target.m_CorpseTarget;
 
             m_unitTargetGUID    = target.m_unitTargetGUID;
             m_GOTargetGUID      = target.m_GOTargetGUID;
@@ -315,7 +316,7 @@ class SpellModRAII
 class SpellCastArgs
 {
     public:
-        SpellCastArgs() : m_target(nullptr), m_scriptValue(0), m_scriptValueSet(false), m_destinationSet(false)
+        SpellCastArgs() : m_target(nullptr), m_scriptValue(0), m_scriptValueSet(false), m_destinationSet(false), m_itemSet(false), m_itemTarget(nullptr)
         {
             memset(m_basePoints, 0, sizeof(m_basePoints));
         }
@@ -499,7 +500,6 @@ class Spell
         void TakeCastItem();
 
         SpellCastResult CheckCast(bool strict);
-        SpellCastResult CheckPetCast(Unit* target);
 
         // handlers
         void handle_immediate();
@@ -561,8 +561,7 @@ class Spell
 
         template<typename T> WorldObject* FindCorpseUsing();
 
-        bool CheckTarget(Unit* target, SpellEffectIndex eff, bool targetB, CheckException exception = EXCEPTION_NONE) const;
-        bool CanAutoCast(Unit* target);
+        bool CheckTarget(Unit* target, SpellEffectIndex eff, bool targetB, bool neutralFlagFill, CheckException exception = CheckException::EXCEPTION_NONE) const;
 
         static void SendCastResult(Player const* caster, SpellEntry const* spellInfo, uint8 cast_count, SpellCastResult result, bool isPetCastResult = false, uint32 param1 = 0, uint32 param2 = 0);
         void SendCastResult(SpellCastResult result) const;
@@ -570,6 +569,7 @@ class Spell
         void SendSpellGo();
         void SendSpellCooldown();
         void SendInterrupted(SpellCastResult result) const;
+        void SendSpellFailedOther(SpellCastResult result) const;
         void SendChannelUpdate(uint32 time, uint32 lastTick = 0) const;
         void SendChannelStart(uint32 duration);
 
@@ -582,7 +582,7 @@ class Spell
         // void HandleAddAura(Unit* Target);
 
         void SetCastItem(Item* item);
-        Item* GetCastItem() { return m_CastItem; }
+        Item* GetCastItem() const;
 
         SpellEntry const* m_spellInfo;
         SpellEntry const* m_triggeredBySpellInfo;
@@ -768,6 +768,7 @@ class Spell
             GameObjectList tmpGOList[2];
             std::list<Item*> tempItemList;
             CorpseList tempCorpseList;
+            bool neutralFlagFill = false;
         };
         struct TempTargetingData
         {
@@ -857,7 +858,8 @@ class Spell
         std::pair<float, float> GetMinMaxRange(bool strict);
 
         Unit* m_caster;
-        Item* m_CastItem;
+        ObjectGuid m_castItemGuid;                          // the item is looked up in its owner's inventory at each use
+        ObjectGuid m_castItemOwnerGuid;
         bool m_itemCastSpell;
         ObjectGuid m_forwardedCastItemGuid;
 
@@ -951,7 +953,7 @@ class Spell
         CorpseTargetList m_uniqueCorpseTargetInfo;
         uint32 m_partialApplicationMask;
 
-        void AddUnitTarget(Unit* target, uint8 effectMask, CheckException exception = EXCEPTION_NONE);
+        void AddUnitTarget(Unit* target, uint8 effectMask, CheckException exception = CheckException::EXCEPTION_NONE);
         void AddGOTarget(GameObject* target, uint8 effectMask);
         void AddCorpseTarget(Corpse* target, uint8 effectMask);
         void AddItemTarget(Item* item, uint8 effectMask);

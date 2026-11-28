@@ -157,7 +157,7 @@ enum
     SPELL_INSTANT_BLADE_BIRTH       = 40031,                // Makes the blades appear instantly with no fade in
 
     // Blade of Azzinoth
-    SPELL_RANGE_MARKER              = 41997,                // Dummy effect used by the Blade of Azzinoth to check the range of the Azzinoth flame - needs core support
+    SPELL_RANGE_MARKER              = 41997,                // Dummy effect cast by blade trigger - used for charge by flame of azzinoth
     SPELL_SUMMON_TEAR_AZZINOTH      = 39855,                // Summons 22997
     SPELL_AZZINOTH_CHANNEL          = 39857,                // Glaives cast it on Flames
 
@@ -334,45 +334,40 @@ enum PhaseTransition
     PHASETRANSITION_MAIEV,
 };
 
-struct Locations
+static const Position aCenterLoc[] =
 {
-    float fX, fY, fZ;
+    {676.648f, 304.7607f, 354.1909f, 0.0},           // Landing location
 };
 
-static const Locations aCenterLoc[] =
+static const Position aIllidariElitesPos[MAX_ILLIDARI_ELITES] =
 {
-    {676.648f, 304.7607f, 354.1909f},           // Landing location
+    {743.9686f, 289.6447f, 311.1807f, 0.0},
+    {753.8425f, 286.562f, 310.9353f, 0.0},
+    {745.2552f, 322.1574f, 310.4596f, 0.0},
+    {745.3237f, 283.986f, 309.2765f, 0.0},
+    {750.0472f, 282.3274f, 309.4353f, 0.0},
+    {747.0576f, 326.4268f, 309.0688f, 0.0},
+    {751.0878f, 327.6505f, 309.4576f, 0.0},
+    {748.8422f, 288.062f, 310.9782f, 0.0},
+    {750.0322f, 323.6064f, 310.2757f, 0.0},
+    {754.0332f, 325.8136f, 310.3195f, 0.0},
 };
 
-static const Locations aIllidariElitesPos[MAX_ILLIDARI_ELITES] =
+static const Position illidanFlightPos[] =
 {
-    {743.9686f, 289.6447f, 311.1807f},
-    {753.8425f, 286.562f, 310.9353f},
-    {745.2552f, 322.1574f, 310.4596f},
-    {745.3237f, 283.986f, 309.2765f},
-    {750.0472f, 282.3274f, 309.4353f},
-    {747.0576f, 326.4268f, 309.0688f},
-    {751.0878f, 327.6505f, 309.4576f},
-    {748.8422f, 288.062f, 310.9782f},
-    {750.0322f, 323.6064f, 310.2757f},
-    {754.0332f, 325.8136f, 310.3195f},
+    { 658.8175f, 266.0992f, 370.0833f, 0.0},
+    { 705.2382f, 273.1146f, 370.0833f, 0.0},
+    { 657.8459f, 343.9125f, 370.0833f, 0.0},
+    { 705.9218f, 336.1461f, 370.0815f, 0.0},
 };
 
-static const Locations illidanFlightPos[] =
-{
-    { 658.8175f, 266.0992f, 370.0833f},
-    { 705.2382f, 273.1146f, 370.0833f},
-    { 657.8459f, 343.9125f, 370.0833f},
-    { 705.9218f, 336.1461f, 370.0815f},
-};
-
-static const Locations aEyeBlastPos[] =
+static const Position aEyeBlastPos[] =
 {
     // spawn
-    {642.7164f, 305.2436f, 353.5596f},
-    {652.105f,  259.5127f, 353.0794f},
-    {710.8815f, 306.4028f, 353.5962f},
-    {708.8524f, 342.2623f, 353.0794f},
+    {642.7164f, 305.2436f, 353.5596f, 0.0},
+    {652.105f,  259.5127f, 353.0794f, 0.0},
+    {710.8815f, 306.4028f, 353.5962f, 0.0},
+    {708.8524f, 342.2623f, 353.0794f, 0.0},
 };
 
 enum IllidanActions
@@ -525,6 +520,16 @@ struct boss_illidan_stormrageAI : public CombatAI, private DialogueHelper
         if (m_instance)
             m_instance->SetData(TYPE_ILLIDAN, IN_PROGRESS);
         m_creature->PlayMusic(SOUND_KIT_ILLIDAN_AGGRO);
+
+        if (!m_instance)
+            return;
+
+        GuidVector glaiveTargets;
+        m_instance->GetGlaiveTargetGuidVector(glaiveTargets);
+        for (ObjectGuid glaiveGuid : glaiveTargets)
+            if (Creature* creature = m_creature->GetMap()->GetCreature(glaiveGuid))
+                if (!creature->HasAura(SPELL_RANGE_MARKER))
+                    creature->CastSpell(nullptr, SPELL_RANGE_MARKER, TRIGGERED_OLD_TRIGGERED);
     }
 
     void JustReachedHome() override
@@ -630,7 +635,7 @@ struct boss_illidan_stormrageAI : public CombatAI, private DialogueHelper
                 randVal = -1;
             m_curEyeBlastLoc = (m_curEyeBlastLoc + randVal + 4) % 4; // make sure he only goes left or right
             SetCombatScriptStatus(true);
-            m_creature->GetMotionMaster()->MovePoint(POINT_ILLIDAN_FLIGHT_RANDOM, illidanFlightPos[m_curEyeBlastLoc].fX, illidanFlightPos[m_curEyeBlastLoc].fY, illidanFlightPos[m_curEyeBlastLoc].fZ, FORCED_MOVEMENT_RUN);
+            m_creature->GetMotionMaster()->MovePoint(POINT_ILLIDAN_FLIGHT_RANDOM, illidanFlightPos[m_curEyeBlastLoc].x, illidanFlightPos[m_curEyeBlastLoc].y, illidanFlightPos[m_curEyeBlastLoc].z, FORCED_MOVEMENT_RUN);
         }
         else if (eventType == AI_EVENT_CUSTOM_F)
         {
@@ -769,7 +774,6 @@ struct boss_illidan_stormrageAI : public CombatAI, private DialogueHelper
                 break;
             case NPC_BLADE_OF_AZZINOTH:
                 summoned->CastSpell(nullptr, SPELL_INSTANT_BLADE_BIRTH, TRIGGERED_NONE);
-                summoned->CastSpell(nullptr, SPELL_RANGE_MARKER, TRIGGERED_OLD_TRIGGERED);
                 summoned->CastSpell(nullptr, SPELL_SUMMON_TEAR_AZZINOTH, TRIGGERED_OLD_TRIGGERED);
                 m_bladesGuidList.push_back(summoned->GetObjectGuid());
                 break;
@@ -1005,25 +1009,25 @@ struct boss_illidan_stormrageAI : public CombatAI, private DialogueHelper
                             //uint32 secondEyeBlastPos = 0;
                             //for (uint32 i = 1; i < 4; ++i)
                             //{
-                            //    if (m_creature->GetDistance(illidanFlightPos[firstEyeBlastPos].fX, illidanFlightPos[firstEyeBlastPos].fY, illidanFlightPos[firstEyeBlastPos].fZ, DIST_CALC_NONE)
-                            //        > m_creature->GetDistance(illidanFlightPos[i].fX, illidanFlightPos[i].fY, illidanFlightPos[i].fZ, DIST_CALC_NONE))
+                            //    if (m_creature->GetDistance(illidanFlightPos[firstEyeBlastPos].x, illidanFlightPos[firstEyeBlastPos].y, illidanFlightPos[firstEyeBlastPos].z, DIST_CALC_NONE)
+                            //        > m_creature->GetDistance(illidanFlightPos[i].x, illidanFlightPos[i].y, illidanFlightPos[i].z, DIST_CALC_NONE))
                             //    {
-                            //        if (m_creature->GetDistance(illidanFlightPos[secondEyeBlastPos].fX, illidanFlightPos[secondEyeBlastPos].fY, illidanFlightPos[secondEyeBlastPos].fZ, DIST_CALC_NONE)
-                            //            > m_creature->GetDistance(illidanFlightPos[firstEyeBlastPos].fX, illidanFlightPos[firstEyeBlastPos].fY, illidanFlightPos[firstEyeBlastPos].fZ, DIST_CALC_NONE))
+                            //        if (m_creature->GetDistance(illidanFlightPos[secondEyeBlastPos].x, illidanFlightPos[secondEyeBlastPos].y, illidanFlightPos[secondEyeBlastPos].z, DIST_CALC_NONE)
+                            //            > m_creature->GetDistance(illidanFlightPos[firstEyeBlastPos].x, illidanFlightPos[firstEyeBlastPos].y, illidanFlightPos[firstEyeBlastPos].z, DIST_CALC_NONE))
                             //        {
                             //            secondEyeBlastPos = firstEyeBlastPos;
                             //        }
                             //        firstEyeBlastPos = i;
                             //    }
-                            //    else if (m_creature->GetDistance(illidanFlightPos[secondEyeBlastPos].fX, illidanFlightPos[secondEyeBlastPos].fY, illidanFlightPos[secondEyeBlastPos].fZ, DIST_CALC_NONE)
-                            //        > m_creature->GetDistance(illidanFlightPos[i].fX, illidanFlightPos[i].fY, illidanFlightPos[i].fZ, DIST_CALC_NONE))
+                            //    else if (m_creature->GetDistance(illidanFlightPos[secondEyeBlastPos].x, illidanFlightPos[secondEyeBlastPos].y, illidanFlightPos[secondEyeBlastPos].z, DIST_CALC_NONE)
+                            //        > m_creature->GetDistance(illidanFlightPos[i].x, illidanFlightPos[i].y, illidanFlightPos[i].z, DIST_CALC_NONE))
                             //    {
                             //        secondEyeBlastPos = i;
                             //    }
                             //}
                             // m_curEyeBlastLoc = urand(0, 1) ? firstEyeBlastPos : secondEyeBlastPos;
                             m_curEyeBlastLoc = urand(0, 3);
-                            m_creature->GetMotionMaster()->MovePoint(POINT_ILLIDAN_FLIGHT_RANDOM, illidanFlightPos[m_curEyeBlastLoc].fX, illidanFlightPos[m_curEyeBlastLoc].fY, illidanFlightPos[m_curEyeBlastLoc].fZ, FORCED_MOVEMENT_RUN);
+                            m_creature->GetMotionMaster()->MovePoint(POINT_ILLIDAN_FLIGHT_RANDOM, illidanFlightPos[m_curEyeBlastLoc].x, illidanFlightPos[m_curEyeBlastLoc].y, illidanFlightPos[m_curEyeBlastLoc].z, FORCED_MOVEMENT_RUN);
                             PreparePhaseTimers();
                         }
                         break;
@@ -1040,7 +1044,7 @@ struct boss_illidan_stormrageAI : public CombatAI, private DialogueHelper
                     {
                         m_creature->SetImmobilizedState(false);
                         m_creature->SetTarget(nullptr);
-                        m_creature->GetMotionMaster()->MovePoint(POINT_ILLIDAN_LANDING, aCenterLoc[0].fX, aCenterLoc[0].fY, aCenterLoc[0].fZ, FORCED_MOVEMENT_RUN);
+                        m_creature->GetMotionMaster()->MovePoint(POINT_ILLIDAN_LANDING, aCenterLoc[0].x, aCenterLoc[0].y, aCenterLoc[0].z, FORCED_MOVEMENT_RUN);
                         break;
                     }
                     case 1:
@@ -1075,26 +1079,30 @@ struct boss_illidan_stormrageAI : public CombatAI, private DialogueHelper
                         m_creature->SetLevitate(false);
                         m_creature->SetHover(false);
                         m_creature->HandleEmote(EMOTE_ONESHOT_LAND);
-                        nextTimer = 3000;
+                        nextTimer = 1400;
                         break;
                     }
                     case 5:
                     {
-                        // Start phase 3
                         DoResetThreat();
+                        m_creature->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_UNINTERACTIBLE);
+                        nextTimer = 1400;
+                        break;
+                    }
+                    case 6:
+                    {
+                        // Start phase 3
                         m_phase = PHASE_3_NORMAL;
                         m_currentTransition = PHASETRANSITION_NONE;
 
                         SetCombatScriptStatus(false);
                         SetCombatMovement(true);
                         SetMeleeEnabled(true);
-                        m_creature->SetImmobilizedState(false);
                         if (m_creature->GetVictim())
                         {
                             m_creature->SetTarget(m_creature->GetVictim());
                             DoStartMovement(m_creature->GetVictim());
                         }
-                        m_creature->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_UNINTERACTIBLE);
                         nextTimer = 0;
                         PreparePhaseTimers();
                         break;
@@ -1175,7 +1183,7 @@ struct boss_illidan_stormrageAI : public CombatAI, private DialogueHelper
         DoScriptText(SAY_EYE_BLAST, m_creature);
 
         // Set spawn and target loc
-        m_creature->SummonCreature(NPC_ILLIDAN_TARGET, aEyeBlastPos[m_curEyeBlastLoc].fX, aEyeBlastPos[m_curEyeBlastLoc].fY, aEyeBlastPos[m_curEyeBlastLoc].fZ, 0, TEMPSPAWN_TIMED_DESPAWN, 15000, true, true, m_curEyeBlastLoc + 1);
+        m_creature->SummonCreature(NPC_ILLIDAN_TARGET, aEyeBlastPos[m_curEyeBlastLoc].x, aEyeBlastPos[m_curEyeBlastLoc].y, aEyeBlastPos[m_curEyeBlastLoc].z, 0, TEMPSPAWN_TIMED_DESPAWN, 15000, true, true, m_curEyeBlastLoc + 1);
         return true;
     }
 
@@ -1385,8 +1393,8 @@ struct npc_akama_illidanAI : public CombatAI, private DialogueHelper
         AddCombatAction(AKAMA_ACTION_HEAL, 0u);
         AddCustomAction(AKAMA_SUMMON_ILLIDARI, true, [&]()
         {
-            for (const Locations& aIllidariElitesPo : aIllidariElitesPos)
-                m_creature->SummonCreature(NPC_ILLIDARI_ELITE, aIllidariElitesPo.fX, aIllidariElitesPo.fY, aIllidariElitesPo.fZ, 0, TEMPSPAWN_DEAD_DESPAWN, 0);
+            for (const Position &aIllidariElitesPo : aIllidariElitesPos)
+                m_creature->SummonCreature(NPC_ILLIDARI_ELITE, aIllidariElitesPo.x, aIllidariElitesPo.y, aIllidariElitesPo.z, 0, TEMPSPAWN_DEAD_DESPAWN, 0);
 
             ResetTimer(AKAMA_SUMMON_ILLIDARI, urand(35000, 50000));
         });
@@ -1994,8 +2002,8 @@ struct npc_flame_of_azzinothAI : public CombatAI
     npc_flame_of_azzinothAI(Creature* creature) : CombatAI(creature, FLAME_ACTION_MAX), m_instance(static_cast<instance_black_temple*>(creature->GetInstanceData()))
     {
         AddCombatAction(FLAME_ACTION_WRATH_CHECK, 3000u);
-        AddCombatAction(FLAME_ACTION_FLAME_BLAST, 10000u);
-        AddCombatAction(FLAME_ACTION_SUMMON_BLAZE, true);
+        AddCombatAction(FLAME_ACTION_FLAME_BLAST, 9500u, 10000u);
+        AddCombatAction(FLAME_ACTION_SUMMON_BLAZE, 9500u, 10000u);
         AddCombatAction(FLAME_ACTION_CHARGE, 10000u);
         AddCustomAction(FLAME_ACTION_ATTACK, 2000u, [&]()
         {
@@ -2016,31 +2024,6 @@ struct npc_flame_of_azzinothAI : public CombatAI
         }
     }
 
-    Unit* DoPickChargeTarget()
-    {
-        ThreatList const& threatlist = m_creature->getThreatManager().getThreatList();
-        if (threatlist.empty())
-            return nullptr;
-
-        GuidVector blades;
-        m_instance->GetCreatureGuidVectorFromStorage(NPC_BLADE_OF_AZZINOTH, blades);
-        if (blades.size() < 2) // safeguard
-            return nullptr;
-        Unit* first = m_creature->GetMap()->GetCreature(blades[0]);
-        Unit* second = m_creature->GetMap()->GetCreature(blades[1]);
-        for (ThreatList::const_iterator itr = threatlist.begin(); itr != threatlist.end(); ++itr)
-        {
-            if (Unit* target = m_creature->GetMap()->GetUnit((*itr)->getUnitGuid()))
-            {
-                float x, y, z;
-                target->GetPosition(x, y, z);
-                if ((!first || first->GetDistance(x, y, z, DIST_CALC_COMBAT_REACH) > 30.f) && (!second || second->GetDistance(x, y, z, DIST_CALC_COMBAT_REACH) > 30.f))
-                    return target;
-            }
-        }
-        return nullptr;
-    }
-
     void Enrage()
     {
         if (DoCastSpellIfCan(nullptr, SPELL_UNCAGED_WRATH, CAST_TRIGGERED) == CAST_OK)
@@ -2057,24 +2040,13 @@ struct npc_flame_of_azzinothAI : public CombatAI
         {
             case FLAME_ACTION_WRATH_CHECK:
             {
-                /* - aura based version for when stuff works properly
-                if (!m_creature->HasAura(SPELL_RANGE_MARKER))
-                {
-                    if (DoCastSpellIfCan(nullptr, SPELL_UNCAGED_WRATH, CAST_TRIGGERED) == CAST_OK)
-                    {
-                        DisableCombatAction(FLAME_ACTION_WRATH_CHECK);
-                        if (Unit* spawner = m_creature->GetSpawner())
-                            spawner->InterruptSpell(CURRENT_CHANNELED_SPELL); // interrupts link
-                    }
-                }
-                */
                 // distance based version
                 if (Unit* spawner = m_creature->GetSpawner())
                 {
                     float x, y, z;
                     m_creature->GetPosition(x, y, z);
-                    if (spawner->GetDistance(x, y, z, DIST_CALC_COMBAT_REACH) > 30.f)                    
-                        Enrage();                   
+                    if (spawner->GetDistance(x, y, z, DIST_CALC_NONE) > (30.f * 30.f))
+                        Enrage();
                 }
                 else ResetCombatAction(action, 1000);
                 return;
@@ -2082,22 +2054,19 @@ struct npc_flame_of_azzinothAI : public CombatAI
             case FLAME_ACTION_FLAME_BLAST:
             {
                 if (DoCastSpellIfCan(nullptr, SPELL_FLAME_BLAST) == CAST_OK)
-                {
-                    ResetCombatAction(action, 10000);
-                    ResetCombatAction(FLAME_ACTION_SUMMON_BLAZE, 1000);
-                }
+                    ResetCombatAction(action, urand(9500, 10000));
                 return;
             }
             case FLAME_ACTION_SUMMON_BLAZE:
             {
                 if (Unit* target = m_creature->GetVictim())
                     if (target->CastSpell(nullptr, SPELL_BLAZE, TRIGGERED_OLD_TRIGGERED, nullptr, nullptr, m_creature->GetObjectGuid()) == SPELL_CAST_OK)
-                        DisableCombatAction(FLAME_ACTION_SUMMON_BLAZE);
+                        ResetCombatAction(action, urand(9500, 10000));
                 return;
             }
             case FLAME_ACTION_CHARGE:
             {
-                if (Unit* target = DoPickChargeTarget())
+                if (Unit* target = m_creature->SelectAttackingTarget(ATTACKING_TARGET_RANDOM, 0, nullptr, 0, SelectAttackingTargetParams(), 989)) // unit condition for not has aura
                     if (DoCastSpellIfCan(target, SPELL_CHARGE) == CAST_OK)
                         ResetCombatAction(action, 5000);
                 return;

@@ -160,15 +160,20 @@ void WorldSession::HandleSendMail(WorldPacket& recv_data)
         return;
     }
 
-    Player* receive = sObjectMgr.GetPlayer(rc);
+    Player* receive = sObjectMgr.GetPlayer(rc, false);
 
     Team rc_team;
-    uint8 mails_count = 0;                                  // do not allow to send to one player more than 100 mails
+    uint32 mails_count = 0;                                 // do not allow to send to one player more than 100 mails
 
     if (receive)
     {
         rc_team = receive->GetTeam();
-        mails_count = receive->GetMailSize();
+        for (PlayerMails::iterator itr = receive->GetMailBegin(); itr != receive->GetMailEnd(); ++itr)
+        {
+            // deleted mails stay in the list until the next save
+            if ((*itr)->state != MAIL_STATE_DELETED)
+                ++mails_count;
+        }
     }
     else
     {
@@ -333,14 +338,15 @@ void WorldSession::HandleMailMarkAsRead(WorldPacket& recv_data)
 
     Player* pl = _player;
 
-    if (Mail* m = pl->GetMail(mailId))
-    {
-        if (pl->unReadMails)
-            --pl->unReadMails;
-        m->checked = m->checked | MAIL_CHECK_MASK_READ;
-        pl->m_mailsUpdated = true;
-        m->state = MAIL_STATE_CHANGED;
-    }
+    Mail* m = pl->GetMail(mailId);
+    if (!m || m->state == MAIL_STATE_DELETED || (m->checked & MAIL_CHECK_MASK_READ))
+        return;
+
+    if (pl->unReadMails)
+        --pl->unReadMails;
+    m->checked = m->checked | MAIL_CHECK_MASK_READ;
+    pl->m_mailsUpdated = true;
+    m->state = MAIL_STATE_CHANGED;
 }
 
 /**
@@ -375,6 +381,7 @@ void WorldSession::HandleMailDelete(WorldPacket& recv_data)
         }
 
         m->state = MAIL_STATE_DELETED;
+        pl->UpdateNextMailTimeAndUnreads();
     }
     pl->SendMailResult(mailId, MAIL_DELETED, MAIL_OK);
 }
@@ -414,6 +421,7 @@ void WorldSession::HandleMailReturnToSender(WorldPacket& recv_data)
     CharacterDatabase.PExecute("DELETE FROM mail_items WHERE mail_id = '%u'", mailId);
     CharacterDatabase.CommitTransaction();
     pl->RemoveMail(mailId);
+    pl->UpdateNextMailTimeAndUnreads();
 
     // send back only to existing players and simple drop for other cases
     if (m->messageType == MAIL_NORMAL && m->sender)
@@ -476,7 +484,8 @@ void WorldSession::HandleMailTakeItem(WorldPacket& recv_data)
     Item* it = pl->GetMItem(itemId);
 
     ItemPosCountVec dest;
-    InventoryResult msg = _player->CanStoreItem(NULL_BAG, NULL_SLOT, dest, it, false);
+    uint8 bagSlot = 0;
+    InventoryResult msg = _player->CanStoreItem(NULL_BAG, NULL_SLOT, dest, it, bagSlot, false);
     if (msg == EQUIP_ERR_OK)
     {
         m->RemoveItem(itemId);
@@ -653,12 +662,9 @@ void WorldSession::HandleGetMailList(WorldPacket& recv_data)
             data << uint32(item ? item->GetEntry() : 0);
             for (uint8 j = 0; j < MAX_INSPECTED_ENCHANTMENT_SLOT; ++j)
             {
-                // unsure
-                data << uint32(item ? item->GetEnchantmentCharges(EnchantmentSlot(j)) : 0);
-                // unsure
-                data << uint32(item ? item->GetEnchantmentDuration(EnchantmentSlot(j)) : 0);
-                // unsure
                 data << uint32(item ? item->GetEnchantmentId(EnchantmentSlot(j)) : 0);
+                data << uint32(item ? item->GetEnchantmentDuration(EnchantmentSlot(j)) : 0);
+                data << uint32(item ? item->GetEnchantmentCharges(EnchantmentSlot(j)) : 0);
             }
             // can be negative
             data << uint32(item ? item->GetItemRandomPropertyId() : 0);
@@ -764,7 +770,8 @@ void WorldSession::HandleMailCreateTextItem(WorldPacket& recv_data)
     DETAIL_LOG("HandleMailCreateTextItem mailid=%u", mailId);
 
     ItemPosCountVec dest;
-    InventoryResult msg = _player->CanStoreItem(NULL_BAG, NULL_SLOT, dest, bodyItem, false);
+    uint8 bagSlot = 0;
+    InventoryResult msg = _player->CanStoreItem(NULL_BAG, NULL_SLOT, dest, bodyItem, bagSlot, false);
     if (msg == EQUIP_ERR_OK)
     {
         m->checked = m->checked | MAIL_CHECK_MASK_COPIED;
@@ -806,6 +813,10 @@ void WorldSession::HandleQueryNextMailTime(WorldPacket& /**recv_data*/)
             if (now < m->deliver_time)
                 continue;
 
+            // and not deleted
+            if (m->state == MAIL_STATE_DELETED)
+                continue;
+
             HighGuid guidType = m->messageType == MAIL_CREATURE ? HIGHGUID_UNIT : HIGHGUID_PLAYER;
 
             data << ObjectGuid(guidType, m->sender);     // sender guid
@@ -816,7 +827,7 @@ void WorldSession::HandleQueryNextMailTime(WorldPacket& /**recv_data*/)
             data << float(0);                            // delay hiding the sender (hide sender when hovering mail icon)
 
             ++count;
-            if (count == 2)                              // do not display more than 2 mails
+            if (count == 3)                              // do not display more than 3 mails
                 break;
         }
         data.put<uint32>(4, count);

@@ -3825,6 +3825,11 @@ bool ChatHandler::HandleNpcInfoCommand(char* /*args*/)
 
     PSendSysMessage(LANG_NPCINFO_LEVEL, target->GetLevel());
     PSendSysMessage(LANG_NPCINFO_HEALTH, target->GetCreateHealth(), target->GetMaxHealth(), target->GetHealth());
+    PSendSysMessage("DamageMultiplier: %.15f", target->GetCreatureInfo()->DamageMultiplier);
+    PSendSysMessage("DamageVariance: %.15f", target->GetCreatureInfo()->DamageVariance);
+    PSendSysMessage("MinDMG: %.15f", target->GetFloatValue(UNIT_FIELD_MINDAMAGE));
+    PSendSysMessage("MaxDMG: %.15f", target->GetFloatValue(UNIT_FIELD_MAXDAMAGE));
+
     PSendSysMessage(LANG_NPCINFO_FLAGS, target->GetUInt32Value(UNIT_FIELD_FLAGS), target->GetUInt32Value(UNIT_DYNAMIC_FLAGS), target->GetCreatureInfo()->ExtraFlags);
     PSendSysMessage(LANG_COMMAND_RAWPAWNTIMES, defRespawnDelayStr.c_str(), curRespawnDelayStr.c_str());
     PSendSysMessage("Corpse decay remaining time: %s", curCorpseDecayStr.c_str());
@@ -3847,6 +3852,7 @@ bool ChatHandler::HandleNpcInfoCommand(char* /*args*/)
     PSendSysMessage("Spell Lists %s ID %u", spellList.Disabled ? "disabled" : "enabled", spellList.Id);
 
     PSendSysMessage("Combat Timer: %u Leashing disabled: %s", target->GetCombatManager().GetCombatTimer(), target->GetCombatManager().IsLeashingDisabled() ? "true" : "false");
+    PSendSysMessage("Accumulated diff: %u NextUpdateTime: %u", target->GetAccumulatedUpdateDiff(), target->GetNextUpdateTime());
 
     PSendSysMessage("Combat Script: %s", target->AI()->GetCombatScriptStatus() ? "true" : "false");
     PSendSysMessage("Movementflags: %u", target->m_movementInfo.moveFlags);
@@ -5441,7 +5447,7 @@ bool ChatHandler::HandleBanInfoIPCommand(char* args)
     std::string IP = cIP;
 
     LoginDatabase.escape_string(IP);
-    auto queryResult = LoginDatabase.PQuery("SELECT ip, " _FROM_UNIXTIME_("banned_at") ", " _FROM_UNIXTIME_("expires_at") ", expires_at-" _UNIXTIME_ ", reason,banned_by,expires_at-banned_at"
+    auto queryResult = LoginDatabase.PQuery("SELECT ip, " _FROM_UNIXTIME_("banned_at") ", " _FROM_UNIXTIME_("expires_at") ", expires_at-" _UNIXTIME_ ", reason,banned_by,expires_at-banned_at "
                                             "FROM ip_banned WHERE ip = '%s'", IP.c_str());
     if (!queryResult)
     {
@@ -5558,7 +5564,13 @@ bool ChatHandler::HandleBanListHelper(std::unique_ptr<QueryResult> queryResult)
                 do
                 {
                     time_t t_ban = fields2[0].GetUInt64();
-                    tm* aTm_ban = localtime(&t_ban);
+                    tm tm_ban;
+#ifdef _WIN32
+                    localtime_s(&tm_ban, &t_ban);
+#else
+                    localtime_r(&t_ban, &tm_ban);
+#endif
+                    tm* aTm_ban = &tm_ban;
 
                     if (fields2[0].GetUInt64() == fields2[1].GetUInt64())
                     {
@@ -5569,7 +5581,13 @@ bool ChatHandler::HandleBanListHelper(std::unique_ptr<QueryResult> queryResult)
                     else
                     {
                         time_t t_unban = fields2[1].GetUInt64();
-                        tm* aTm_unban = localtime(&t_unban);
+                        tm tm_unban;
+#ifdef _WIN32
+                        localtime_s(&tm_unban, &t_unban);
+#else
+                        localtime_r(&t_unban, &tm_unban);
+#endif
+                        tm* aTm_unban = &tm_unban;
                         PSendSysMessage("|%-15.15s|%02d-%02d-%02d %02d:%02d|%02d-%02d-%02d %02d:%02d|%-15.15s|%-15.15s|%-15.15s|%-15.15s|",
                                         account_name.c_str(), aTm_ban->tm_year % 100, aTm_ban->tm_mon + 1, aTm_ban->tm_mday, aTm_ban->tm_hour, aTm_ban->tm_min,
                                         aTm_unban->tm_year % 100, aTm_unban->tm_mon + 1, aTm_unban->tm_mday, aTm_unban->tm_hour, aTm_unban->tm_min,
@@ -5637,7 +5655,13 @@ bool ChatHandler::HandleBanListIPCommand(char* args)
             SendSysMessage("-------------------------------------------------------------------------------");
             Field* fields = queryResult->Fetch();
             time_t t_ban = fields[1].GetUInt64();
-            tm* aTm_ban = localtime(&t_ban);
+            tm tm_ban;
+#ifdef _WIN32
+            localtime_s(&tm_ban, &t_ban);
+#else
+            localtime_r(&t_ban, &tm_ban);
+#endif
+            tm* aTm_ban = &tm_ban;
             if (fields[1].GetUInt64() == fields[2].GetUInt64())
             {
                 PSendSysMessage("|%-15.15s|%02d-%02d-%02d %02d:%02d|   permanent  |%-15.15s|%-15.15s|",
@@ -5647,7 +5671,13 @@ bool ChatHandler::HandleBanListIPCommand(char* args)
             else
             {
                 time_t t_unban = fields[2].GetUInt64();
-                tm* aTm_unban = localtime(&t_unban);
+                tm tm_unban;
+#ifdef _WIN32
+                localtime_s(&tm_unban, &t_unban);
+#else
+                localtime_r(&t_unban, &tm_unban);
+#endif
+                tm* aTm_unban = &tm_unban;
                 PSendSysMessage("|%-15.15s|%02d-%02d-%02d %02d:%02d|%02d-%02d-%02d %02d:%02d|%-15.15s|%-15.15s|",
                                 fields[0].GetString(), aTm_ban->tm_year % 100, aTm_ban->tm_mon + 1, aTm_ban->tm_mday, aTm_ban->tm_hour, aTm_ban->tm_min,
                                 aTm_unban->tm_year % 100, aTm_unban->tm_mon + 1, aTm_unban->tm_mday, aTm_unban->tm_hour, aTm_unban->tm_min,
@@ -5716,6 +5746,14 @@ bool ChatHandler::HandleGMFlyCommand(char* args)
     Player* target = getSelectedPlayer();
     if (!target)
         target = m_session->GetPlayer();
+
+    // only game master accounts may fly: the anticheat strips these movement flags from player accounts
+    if (target->GetSession()->GetSecurity() == SEC_PLAYER)
+    {
+        PSendSysMessage("%s is not a game master.", GetNameLink(target).c_str());
+        SetSentErrorMessage(true);
+        return false;
+    }
 
     target->SetCanFly(value);
     PSendSysMessage(LANG_COMMAND_FLYMODE_STATUS, GetNameLink(target).c_str(), args);
@@ -6583,19 +6621,18 @@ bool ChatHandler::HandleSendMassMailCommand(char* args)
         return false;
 
     // need dynamic object because it trasfered to mass mailer
-    MailDraft* draft = new MailDraft;
+    auto mailDraft = std::make_unique<MailDraft>();
 
     // fill mail
-    if (!HandleSendMailHelper(*draft, args))
+    if (!HandleSendMailHelper(*mailDraft, args))
     {
-        delete draft;
         return false;
     }
 
     // from console show nonexistent sender
     MailSender sender(MAIL_NORMAL, m_session ? m_session->GetPlayer()->GetObjectGuid().GetCounter() : 0, MAIL_STATIONERY_GM);
 
-    sMassMailMgr.AddMassMailTask(draft, sender, raceMask);
+    sMassMailMgr.AddMassMailTask(std::move(mailDraft), sender, raceMask);
 
     PSendSysMessage(LANG_MAIL_SENT, name);
     return true;
@@ -6718,20 +6755,18 @@ bool ChatHandler::HandleSendMassItemsCommand(char* args)
         return false;
 
     // need dynamic object because it trasfered to mass mailer
-    MailDraft* draft = new MailDraft;
-
+    auto mailDraft = std::make_unique<MailDraft>();
 
     // fill mail
-    if (!HandleSendItemsHelper(*draft, args))
+    if (!HandleSendItemsHelper(*mailDraft, args))
     {
-        delete draft;
         return false;
     }
 
     // from console show nonexistent sender
     MailSender sender(MAIL_NORMAL, m_session ? m_session->GetPlayer()->GetObjectGuid().GetCounter() : 0, MAIL_STATIONERY_GM);
 
-    sMassMailMgr.AddMassMailTask(draft, sender, raceMask);
+    sMassMailMgr.AddMassMailTask(std::move(mailDraft), sender, raceMask);
 
     PSendSysMessage(LANG_MAIL_SENT, name);
     return true;
@@ -6799,19 +6834,18 @@ bool ChatHandler::HandleSendMassMoneyCommand(char* args)
         return false;
 
     // need dynamic object because it trasfered to mass mailer
-    MailDraft* draft = new MailDraft;
+    auto mailDraft = std::make_unique<MailDraft>();
 
     // fill mail
-    if (!HandleSendMoneyHelper(*draft, args))
+    if (!HandleSendMoneyHelper(*mailDraft, args))
     {
-        delete draft;
         return false;
     }
 
     // from console show nonexistent sender
     MailSender sender(MAIL_NORMAL, m_session ? m_session->GetPlayer()->GetObjectGuid().GetCounter() : 0, MAIL_STATIONERY_GM);
 
-    sMassMailMgr.AddMassMailTask(draft, sender, raceMask);
+    sMassMailMgr.AddMassMailTask(std::move(mailDraft), sender, raceMask);
 
     PSendSysMessage(LANG_MAIL_SENT, name);
     return true;
@@ -7224,12 +7258,12 @@ bool ChatHandler::HandleLinkEditCommand(char* args)
     {
         if (flags)
         {
-            WorldDatabase.PExecute("UPDATE creature_linking SET flags = flags | '%u' WHERE guid = '%u' AND master_guid = '%u'", flags, player->GetSelectionGuid().GetCounter(), masterCounter);
+            WorldDatabase.PExecute("UPDATE creature_linking SET flag = flag | '%u' WHERE guid = '%u' AND master_guid = '%u'", flags, player->GetSelectionGuid().GetCounter(), masterCounter);
             SendSysMessage("Flag added to link.");
         }
         else
         {
-            WorldDatabase.PExecute("DELETE FROM creature_linking WHERE guid = '%u' AND master_guid = '%u')", player->GetSelectionGuid().GetCounter(), masterCounter);
+            WorldDatabase.PExecute("DELETE FROM creature_linking WHERE guid = '%u' AND master_guid = '%u'", player->GetSelectionGuid().GetCounter(), masterCounter);
             SendSysMessage("Link removed.");
         }
     }
@@ -7237,7 +7271,7 @@ bool ChatHandler::HandleLinkEditCommand(char* args)
     {
         if (flags)
         {
-            WorldDatabase.PExecute("INSERT INTO creature_linking(guid,master_guid,flags) VALUES('%u','%u','%u')", player->GetSelectionGuid().GetCounter(), masterCounter, flags);
+            WorldDatabase.PExecute("INSERT INTO creature_linking(guid,master_guid,flag) VALUES('%u','%u','%u')", player->GetSelectionGuid().GetCounter(), masterCounter, flags);
             SendSysMessage("Link did not exist. Inserted link");
         }
         else
@@ -7274,12 +7308,12 @@ bool ChatHandler::HandleLinkToggleCommand(char* args)
     {
         if (toggle)
         {
-            WorldDatabase.PExecute("UPDATE creature_linking SET flags = flags &~ '%u' WHERE guid = '%u' AND master_guid = '%u'", flags, player->GetSelectionGuid().GetCounter(), masterCounter);
+            WorldDatabase.PExecute("UPDATE creature_linking SET flag = flag &~ '%u' WHERE guid = '%u' AND master_guid = '%u'", flags, player->GetSelectionGuid().GetCounter(), masterCounter);
             SendSysMessage("Flag removed from link.");
         }
         else
         {
-            WorldDatabase.PExecute("UPDATE creature_linking SET flags = flags | '%u' WHERE guid = '%u' AND master_guid = '%u'", flags, player->GetSelectionGuid().GetCounter(), masterCounter);
+            WorldDatabase.PExecute("UPDATE creature_linking SET flag = flag | '%u' WHERE guid = '%u' AND master_guid = '%u'", flags, player->GetSelectionGuid().GetCounter(), masterCounter);
             SendSysMessage("Flag added to link.");
         }
     }
@@ -7289,7 +7323,7 @@ bool ChatHandler::HandleLinkToggleCommand(char* args)
             SendSysMessage("Link does not exist. No changes done.");
         else
         {
-            WorldDatabase.PExecute("INSERT INTO creature_linking(guid,master_guid,flags) VALUES('%u','%u','%u')", player->GetSelectionGuid().GetCounter(), masterCounter, flags);
+            WorldDatabase.PExecute("INSERT INTO creature_linking(guid,master_guid,flag) VALUES('%u','%u','%u')", player->GetSelectionGuid().GetCounter(), masterCounter, flags);
             SendSysMessage("Link did not exist, added.");
         }
     }

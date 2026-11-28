@@ -291,6 +291,10 @@ struct world_map_outland : public ScriptedMap, public TimerManager
     std::vector<BashirCombatSpawn*> m_bashirPhaseSpawnDataUsed;
     // Shade of the Horseman village attack event
     ShadeOfTheHorsemanData m_shadeData;
+    // Ring of blood
+    ObjectGuid m_playerGuidRingOfBlood;
+
+    std::map<uint64, TimePoint> m_vindicatorWhisperCooldowns;
 
     void Initialize() override
     {
@@ -1565,6 +1569,8 @@ struct world_map_outland : public ScriptedMap, public TimerManager
             case NPC_LEGION_RING_SHIELD_ZAPPER_INVISMAN:
             case NPC_LEGION_RING_EVENT_INVISMAN_LG:
             case NPC_YSIEL_WINDSINGER:
+            case NPC_VINDICATOR_VUULEEN:
+            case NPC_DRAENEI_TOMB_GUARDIAN:
                 m_npcEntryGuidStore[creature->GetEntry()] = creature->GetObjectGuid();
                 break;
             case NPC_SKYGUARD_AETHER_TECH:
@@ -1622,6 +1628,7 @@ struct world_map_outland : public ScriptedMap, public TimerManager
             case NPC_SKRAGATH:
             case NPC_WARMAUL_CHAMPION:
             case NPC_MOGOR:
+                m_playerGuidRingOfBlood = ObjectGuid();
                 creature->SetCorpseDelay(20);
                 creature->GetCombatManager().SetLeashingCheck([](Unit* unit, float /*x*/, float /*y*/, float /*z*/)
                 {
@@ -1663,6 +1670,12 @@ struct world_map_outland : public ScriptedMap, public TimerManager
         }
     }
 
+    void OnObjectSpawn(GameObject* go)
+    {
+        if (go->GetEntry() == GO_UNGUARDED_SUMMONING_SITE)
+            go->ForcedDespawn(300000);
+    }
+
     void OnCreatureEvade(Creature* creature) override
     {
         switch (creature->GetEntry())
@@ -1674,6 +1687,24 @@ struct world_map_outland : public ScriptedMap, public TimerManager
             case NPC_WARMAUL_CHAMPION:
             case NPC_MOGOR:
                 creature->ForcedDespawn(1);
+                break;
+        }
+    }
+    
+    void OnCreatureEnterCombat(Creature* creature) override
+    {
+        switch (creature->GetEntry())
+        {
+            case NPC_BROKENTOE:
+            case NPC_MURKBLOOD_TWIN:
+            case NPC_ROKDAR:
+            case NPC_SKRAGATH:
+            case NPC_WARMAUL_CHAMPION:
+            case NPC_MOGOR:
+                if (creature->GetTarget())
+                {
+                    m_playerGuidRingOfBlood = creature->GetTarget()->GetObjectGuid();
+                }
                 break;
         }
     }
@@ -1690,7 +1721,37 @@ struct world_map_outland : public ScriptedMap, public TimerManager
             case NPC_MOGOR:
                 if (creature->GetObjectGuid() == m_lastRingOfBlood)
                     if (Creature* gurthock = GetSingleCreatureFromStorage(NPC_GURTHOCK))
+                    {
                         gurthock->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_QUESTGIVER);
+                        // If it despawned and we didn't kill, then that's a quest fail for group
+                        Player* player = gurthock->GetMap()->GetPlayer(m_playerGuidRingOfBlood);
+
+                        if (player)
+                        {
+                            switch (creature->GetEntry())
+                            {
+                                case NPC_BROKENTOE:
+                                    player->FailQuestForGroup(QUEST_RING_OF_BLOOD_BROKENTOE);
+                                    break;
+                                case NPC_MURKBLOOD_TWIN:
+                                    player->FailQuestForGroup(QUEST_RING_OF_BLOOD_MURKBLOOD_TWIN);
+                                    break;
+                                case NPC_ROKDAR:
+                                    player->FailQuestForGroup(QUEST_RING_OF_BLOOD_ROKDAR);
+                                    break;
+                                case NPC_SKRAGATH:
+                                    player->FailQuestForGroup(QUEST_RING_OF_BLOOD_SKRAGATH);
+                                    break;
+                                case NPC_WARMAUL_CHAMPION:
+                                    player->FailQuestForGroup(QUEST_RING_OF_BLOOD_WARMAUL_CHAMPION);
+                                    break;
+                                case NPC_MOGOR:
+                                    player->FailQuestForGroup(QUEST_RING_OF_BLOOD_MOGOR);
+                                    break;
+                            }
+                        }
+                    }
+                        
                 break;
         }
     }
@@ -1852,10 +1913,21 @@ struct world_map_outland : public ScriptedMap, public TimerManager
         }
     }
 
+    void OnCreatureGroupDespawn(CreatureGroup* creatureGroup, Creature* /*creature*/) override
+    {
+        // 10585 - The Summoning Chamber
+        if (creatureGroup->HasStringId("THE_SUMMONING_CHAMBER_GUARD_GROUP"))
+        {
+            SpawnGroup* group = instance->GetSpawnManager().GetSpawnGroup("THE_SUMMONING_CHAMBER_UNGUARDED_GROUP");
+            if (group)
+                group->Spawn(true, true);
+        }
+    }
+
     void ShowChatCommands(ChatHandler* handler) override
     {
         handler->SendSysMessage("This instance supports the following commands:\n bashir (0,1,2,3,4,5,6,7) starts event at stage respectively - start event, start phase 1, finish phase 1,"
-        "start phase 2, finish phase 2, start phase 3, finish phase 3, despawn event\n debuggurthock\n shartuulitem, shartuulreset, capturehalaa");
+        "start phase 2, finish phase 2, start phase 3, finish phase 3, despawn event\n debuggurthock\n shartuulitem, shartuulreset, capturehalaa, spawnharbinger, spawnfloorpiece");
     }
 
     void ExecuteChatCommand(ChatHandler* handler, char* args) override
@@ -1918,6 +1990,22 @@ struct world_map_outland : public ScriptedMap, public TimerManager
                 Player* player = handler->GetSession()->GetPlayer();
                 StartEvents_Event(banner->GetMap(), player->GetTeam() == ALLIANCE ? banner->GetGOInfo()->capturePoint.winEventID1 : banner->GetGOInfo()->capturePoint.winEventID2, banner, player, true);
             }
+        }
+        else if (val == "spawnharbinger")
+        {
+            Player* player = handler->GetSession()->GetPlayer();
+            Creature* guardian = nullptr;
+            if (Creature* existingGuardian = GetSingleCreatureFromStorage(NPC_DRAENEI_TOMB_GUARDIAN))
+                guardian = existingGuardian;
+            else
+                guardian = player->SummonCreature(NPC_DRAENEI_TOMB_GUARDIAN, -2971.159f, 4335.879f, -49.797f, 1.62f, TEMPSPAWN_DEAD_DESPAWN, 300000);
+
+            guardian->SummonCreature(NPC_VENGEFUL_HARBINGER, -2972.71f, 4402.54f, -49.1456f, 4.64258f, TEMPSPAWN_DEAD_DESPAWN, 300000);
+        }
+        else if (val == "spawnfloorpiece")
+        {
+            if (Creature* portalTrigger = instance->GetCreature("BONE_WASTES_PORTAL_TRIGGER"))
+                instance->ScriptsStart(SCRIPT_TYPE_RELAY, DBSCRIPT_RESPAWN_ASCENDANT_FLOORPIECE, portalTrigger, portalTrigger);
         }
     }
 };

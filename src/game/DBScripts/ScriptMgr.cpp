@@ -950,6 +950,19 @@ void ScriptMgr::LoadScripts(ScriptMapType scriptType)
                 }
                 break;
             }
+            case SCRIPT_COMMAND_SPAWN_SPAWN_GROUP: 
+            {
+                auto const& spgCont = sObjectMgr.GetSpawnGroupContainer()->spawnGroupMap;
+                if (spgCont.find(tmp.spawnGroupData.groupId) == spgCont.end())
+                {
+                    sLog.outErrorDb("Table `%s` uses invalid spawngroup id(%u) skipping",
+                        tablename,
+                        tmp.spawnGroupData.groupId);
+                    continue;
+                }
+
+                break;
+            }
             default:
             {
                 sLog.outErrorDb("Table `%s` unknown command %u, skipping", tablename, tmp.command);
@@ -1300,6 +1313,7 @@ bool ScriptAction::GetScriptCommandObject(const ObjectGuid guid, bool includeIte
         case HIGHGUID_PLAYER:
             resultObject = m_map->GetPlayer(guid);
             break;
+        case HIGHGUID_TRANSPORT:
         case HIGHGUID_GAMEOBJECT:
             resultObject = m_map->GetGameObject(guid);
             break;
@@ -1497,9 +1511,10 @@ std::pair<bool, bool> ScriptAction::GetScriptProcessTargets(WorldObject* origina
                     buddies.push_back(closest);
             }
             if (m_script->searchRadiusOrGuid > 0)
-                for (WorldObject* buddy : buddies)
-                    if (!buddy->IsWithinDist(origin, m_script->searchRadiusOrGuid))
-                        buddies.erase(std::remove(buddies.begin(), buddies.end(), buddy), buddies.end());
+                buddies.erase(std::remove_if(buddies.begin(), buddies.end(), [&](WorldObject* buddy)
+                {
+                    return !buddy->IsWithinDist(origin, m_script->searchRadiusOrGuid);
+                }), buddies.end());
 
             if (buddies.empty() && m_script->command != SCRIPT_COMMAND_TERMINATE_SCRIPT)
             {
@@ -1861,7 +1876,11 @@ bool ScriptAction::ExecuteDbscriptCommand(WorldObject* pSource, WorldObject* pTa
             }
 
             // Normal Movement
-            unit->GetMotionMaster()->Clear();
+            if ((m_script->moveTo.flags & 0x2) != 0) // make it main movegen
+                unit->GetMotionMaster()->Clear(false, true);
+            else
+                unit->GetMotionMaster()->Clear();
+
             unit->GetMotionMaster()->MovePoint(0, Position(m_script->x, m_script->y, m_script->z, m_script->o), ForcedMovement(m_script->moveTo.forcedMovement), m_script->speed, true, pTarget ? pTarget->GetObjectGuid() : ObjectGuid(), m_script->moveTo.relayId);
             break;
         }
@@ -2758,10 +2777,10 @@ bool ScriptAction::ExecuteDbscriptCommand(WorldObject* pSource, WorldObject* pTa
             }
             if (m_script->setFacing.resetFacing)
             {
-                float x, y, z, o;
-                if (pCSource->GetMotionMaster()->empty() || !pCSource->GetMotionMaster()->top()->GetResetPosition(*pCSource, x, y, z, o))
-                    pCSource->GetRespawnCoord(x, y, z, &o);
-                pCSource->SetFacingTo(o);
+                Position pos;
+                if (pCSource->GetMotionMaster()->empty() || !pCSource->GetMotionMaster()->top()->GetResetPosition(*pCSource, pos))
+                    pCSource->GetRespawnCoord(pos.x, pos.y, pos.z, &pos.o);
+                pCSource->SetFacingTo(pos.o);
             }
             else
                 pCSource->SetFacingToObject(pTarget);
@@ -2784,7 +2803,7 @@ bool ScriptAction::ExecuteDbscriptCommand(WorldObject* pSource, WorldObject* pTa
                 break;
             }
 
-            float x, y, z;
+            float x, y, z = pTarget->GetPositionZ();
             if (m_script->moveDynamic.maxDist == 0)         // Move to pTarget
             {
                 if (pTarget == source)
@@ -2814,6 +2833,8 @@ bool ScriptAction::ExecuteDbscriptCommand(WorldObject* pSource, WorldObject* pTa
                 z = std::max(z, pTarget->GetPositionZ());
                 source->UpdateAllowedPositionZ(x, y, z);
             }
+            if ((m_script->textId[2] & 0x1) != 0) // make it main movegen
+                source->GetMotionMaster()->Clear(false, true);
             source->GetMotionMaster()->MovePoint(1, Position(x, y, z, 0.f), ForcedMovement(m_script->textId[0]), 0.f, true, pTarget ? pTarget->GetObjectGuid() : ObjectGuid(), m_script->textId[1]);
             break;
         }
@@ -3267,6 +3288,18 @@ bool ScriptAction::ExecuteDbscriptCommand(WorldObject* pSource, WorldObject* pTa
         case SCRIPT_COMMAND_SET_STRING_ID:
         {
             pSource->SetStringId(m_script->stringId.stringId, m_script->stringId.apply);
+            break;
+        }
+        case SCRIPT_COMMAND_SPAWN_SPAWN_GROUP: 
+        {
+            uint32 time_to_despawn = m_script->spawnGroupData.despawnDelay;
+            SpawnGroup* group = pSource->GetMap()->GetSpawnManager().GetSpawnGroup(m_script->spawnGroupData.groupId);
+            if (group)
+            {
+                group->Spawn(true, false);
+                if (time_to_despawn != 0)
+                    group->Despawn(time_to_despawn, true);
+            }
             break;
         }
         default:

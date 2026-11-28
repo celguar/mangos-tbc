@@ -274,6 +274,13 @@ enum WorldStateID : int32
 
     // COT: Old Hillsbrad
     WORLD_STATE_OLD_HILLSBRAD_BARREL_COUNT = 2436,
+    WORLD_STATE_OLD_HILLSBRAD_CUSTOM_ASHBRINGER_MORGRAINE = 5600001,        // Used for Ashbringer Event (DB)
+    WORLD_STATE_OLD_HILLSBRAD_CUSTOM_ASHBRINGER_DARK_CRYSTAL = 5600002,     // Used for Ashbringer Event (DB)
+    WORLD_STATE_OLD_HILLSBRAD_CUSTOM_ASHBRINGER_LIGHT_CRYSTAL = 5600003,    // Used for Ashbringer Event (DB)
+    WORLD_STATE_OLD_HILLSBRAD_CUSTOM_DRAKE_TRASH_RESPAWN = 5600004,         // Used to prevent respawning of trash as long Lieutnant Drake is alive
+    WORLD_STATE_OLD_HILLSBRAD_CUSTOM_THRALL_TRASH_RESPAWN = 5600005,        // Used to prevent respawning of 2 trash groups after players started Thrall Escort
+    WORLD_STATE_OLD_HILLSBRAD_CUSTOM_TARREN_MILL_DESPAWN = 5600006,         // Used to despawn some NPCs around in Tarren Mill Epoch event
+    WORLD_STATE_OLD_HILLSBRAD_CUSTOM_THRALL_ESCORT = 5600007,               // Used for despawning Escort NPCs when Escort is done
 
     // COT: Opening the Dark Portal
     WORLD_STATE_OPENING_THE_DARK_PORTAL_IS_ACTIVE = 2541,
@@ -363,38 +370,17 @@ enum WorldStateID : int32
     WORLD_STATE_NATURALIST_BITE    = 5470044,              // Spawns Coilfang Group after freeing Naturalist Bite
 
     // Shadow Labyrinth
-    WORLD_STATE_SHADOW_LAB_GROUP_01 = 5550001,              // 2 Possible group versions
-    WORLD_STATE_SHADOW_LAB_GROUP_05 = 5550002,              // 2 Possible group versions
-    WORLD_STATE_SHADOW_LAB_GROUP_12 = 5550003,              // 3 Possible group versions
-    WORLD_STATE_SHADOW_LAB_GROUP_13 = 5550004,              // 3 Possible group versions
-    WORLD_STATE_SHADOW_LAB_GROUP_23 = 5550005,              // 2 Possible group versions
-    WORLD_STATE_SHADOW_LAB_GROUP_24 = 5550006,              // 2 Possible group versions
-    WORLD_STATE_SHADOW_LAB_GROUP_25 = 5550007,              // 2 Possible group versions
-    WORLD_STATE_SHADOW_LAB_GROUP_33 = 5550008,              // 2 Possible group versions
-    WORLD_STATE_SHADOW_LAB_GROUP_34 = 5550009,              // 2 Possible group versions
-    WORLD_STATE_SHADOW_LAB_GROUP_35 = 5550010,              // 2 Possible group versions
-    WORLD_STATE_SHADOW_LAB_GROUP_40 = 5550011,              // 2 Possible group versions
-    WORLD_STATE_SHADOW_LAB_GROUP_41 = 5550012,              // 2 Possible group versions
-    WORLD_STATE_SHADOW_LAB_GROUP_42 = 5550013,              // 2 Possible group versions   
     // The Screaming Hall 
     // Worldstates that handle the respawn of runners between the groups in Murmur room
     // Activated via database when door opens, deactivated when spawn_group died
-    WORLD_STATE_SHADOW_LAB_GROUP_48 = 5550014,              // 2 Runners that instantly die after reaching last waypoint
-    WORLD_STATE_SHADOW_LAB_GROUP_49 = 5550015,              // First runner
-    WORLD_STATE_SHADOW_LAB_GROUP_50 = 5550016,              // 2nd runner
-    WORLD_STATE_SHADOW_LAB_GROUP_51 = 5550017,              // 3rd runner
-    WORLD_STATE_SHADOW_LAB_GROUP_52 = 5550018,              // 4th and 5th runner
+    WORLD_STATE_SHADOW_LAB_GROUP_48 = 5550001,              // 2 Runners that instantly die after reaching last waypoint
+    WORLD_STATE_SHADOW_LAB_GROUP_49 = 5550002,              // First runner
+    WORLD_STATE_SHADOW_LAB_GROUP_50 = 5550003,              // 2nd runner
+    WORLD_STATE_SHADOW_LAB_GROUP_51 = 5550004,              // 3rd runner
+    WORLD_STATE_SHADOW_LAB_GROUP_52 = 5550005,              // 4th and 5th runner
     // Cabal Assasins
-    WORLD_STATE_SHADOW_LAB_ASSASIN_01 = 5550019,
-    WORLD_STATE_SHADOW_LAB_ASSASIN_02 = 5550020,
-
-    // Sethekk Halls
-    WORLD_STATE_SETHEKK_GROUP_12    = 5560001,              // 2 Possible group versions
-    WORLD_STATE_SETHEKK_GROUP_13    = 5560002,              // 2 Possible group versions
-    WORLD_STATE_SETHEKK_GROUP_14    = 5560003,              // 2 Possible group versions
-    WORLD_STATE_SETHEKK_GROUP_16    = 5560004,              // 2 Possible group versions
-    WORLD_STATE_SETHEKK_GROUP_20    = 5560005,              // 2 Possible group versions
-    WORLD_STATE_SETHEKK_GROUP_21    = 5560006,              // 2 Possible group versions
+    WORLD_STATE_SHADOW_LAB_ASSASIN_01 = 5550006,
+    WORLD_STATE_SHADOW_LAB_ASSASIN_02 = 5550007,
 
     // Mana Tombs
     WORLD_STATE_MANA_TOMBS_GROUP_18 = 5570001,              // 2 Possible group versions

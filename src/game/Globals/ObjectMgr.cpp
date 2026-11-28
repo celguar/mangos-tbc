@@ -603,7 +603,7 @@ void ObjectMgr::LoadCreatureTemplates()
             const_cast<CreatureInfo*>(cInfo)->Expansion = -1;
         }
 
-        if (!cInfo->UnitClass || (((1 << (cInfo->UnitClass - 1)) & CLASSMASK_ALL_CREATURES) == 0))
+        if (!cInfo->UnitClass || ((convertEnumToFlag(cInfo->UnitClass) & CLASSMASK_ALL_CREATURES) == 0))
         {
             ERROR_DB_STRICT_LOG("Creature (Entry: %u) does not have proper `UnitClass` (%u) in creature_template", cInfo->Entry, cInfo->UnitClass);
             // Mark NPC as having improper data by his expansion
@@ -862,7 +862,7 @@ void ObjectMgr::LoadCreatureClassLvlStats()
     for (int i = 0; i <= MAX_EXPANSION; ++i)
     {
         std::ostringstream str;
-        str << ", BaseHealthExp" << i << ", BaseDamageExp" << i;
+        str << ", BaseHealthExp" << i << ", BaseDamageExp" << i << ", BaseDamageExp" << i << "OLD";
         expData += str.str();
     }
 
@@ -896,7 +896,7 @@ void ObjectMgr::LoadCreatureClassLvlStats()
             continue;
         }
 
-        if (((1 << (creatureClass - 1)) & CLASSMASK_ALL_CREATURES) == 0)
+        if ((convertEnumToFlag(creatureClass) & CLASSMASK_ALL_CREATURES) == 0)
         {
             sLog.outErrorDb("Found stats for creature class [%u], incorrect class for this core. Skip!", creatureClass);
             continue;
@@ -926,8 +926,9 @@ void ObjectMgr::LoadCreatureClassLvlStats()
             cCLS.Intellect                  = intellect;
             cCLS.Spirit                     = spirit;
 
-            cCLS.BaseHealth = fields[11 + (i * 2)].GetUInt32();
-            cCLS.BaseDamage = fields[12 + (i * 2)].GetFloat();
+            cCLS.BaseHealth = fields[11 + (i * 3)].GetUInt32();
+            cCLS.BaseDamage = fields[12 + (i * 3)].GetFloat();
+            cCLS.BaseDamageOLD = fields[13 + (i * 3)].GetFloat();
 
             // should ensure old data does not need change (not wanting to recalculate to avoid losing data)
             // if any mistake is made, it will be in these formulae that make asumptions about the new calculations
@@ -935,7 +936,7 @@ void ObjectMgr::LoadCreatureClassLvlStats()
             // stamina seems to have scaling formula for npcs - so for now does not impact base health
             // cCLS.BaseHealth -= std::min(cCLS.BaseHealth, std::max(0u, (uint32)Unit::GetHealthBonusFromStamina(cCLS.Stamina)));
             cCLS.BaseMana -= std::min(cCLS.BaseMana, std::max(0u, (uint32)Unit::GetManaBonusFromIntellect(cCLS.Intellect)));
-            cCLS.BaseMeleeAttackPower -= std::min(cCLS.BaseMeleeAttackPower, std::max(0.f, float(cCLS.Strength >= 10 ? (cCLS.Strength - 10) * 2 : 0)));
+            // cCLS.BaseMeleeAttackPower -= std::min(cCLS.BaseMeleeAttackPower, std::max(0.f, float(cCLS.Strength >= 10 ? (cCLS.Strength - 10) * 2 : 0)));
             cCLS.BaseRangedAttackPower -= std::min(cCLS.BaseRangedAttackPower, std::max(0.f, float(cCLS.Agility >= 10 ? (cCLS.Agility - 10) : 0)));
             cCLS.BaseArmor -= std::min(cCLS.BaseArmor, std::max(0u, cCLS.Agility * 2));
         }
@@ -1253,8 +1254,23 @@ std::shared_ptr<CreatureSpellListContainer> ObjectMgr::LoadCreatureSpellLists()
             spell.InitialMax = fields[10].GetUInt32();
             spell.RepeatMin = fields[11].GetUInt32();
             spell.RepeatMax = fields[12].GetUInt32();
+
+            if (spell.InitialMin > spell.InitialMax)
+            {
+                sLog.outErrorDb("LoadCreatureSpellLists: Invalid creature_spell_list %u list, spell %u has smaller InitialMax than InitialMin.", spell.Id, spell.SpellId);
+                continue;
+            }
+
+            if (spell.RepeatMin > spell.RepeatMax)
+            {
+                sLog.outErrorDb("LoadCreatureSpellLists: Invalid creature_spell_list %u list, spell %u has smaller RepeatMax than RepeatMin.", spell.Id, spell.SpellId);
+                continue;
+            }
+
+
             spell.DisabledForAI = !spellInfo || spellInfo->HasAttribute(SPELL_ATTR_EX_NO_AUTOCAST_AI);
             newContainer->spellLists[spell.Id].Spells.emplace(spell.Position, spell);
+            ++count;
         } while (result->NextRow());
     }
 
@@ -1326,6 +1342,7 @@ void ObjectMgr::LoadSpawnGroups()
             }
 
             entry.Active = false;
+            entry.Large = false;
             entry.EnabledByDefault = true;
             entry.Formation = nullptr;
             entry.HasChancedSpawns = false;
@@ -1649,15 +1666,22 @@ void ObjectMgr::LoadSpawnGroups()
                 auto& creatureDynguidsForMap = m_dynguidCreatureDbGuids[data->mapid];
                 creatureDynguidsForMap.erase(std::remove(creatureDynguidsForMap.begin(), creatureDynguidsForMap.end(), guidData.DbGuid), creatureDynguidsForMap.end());
                 newContainer->spawnGroupByGuidMap.emplace(std::make_pair(guidData.DbGuid, uint32(TYPEID_UNIT)), &entry);
-                if (sWorld.getConfig(CONFIG_BOOL_AUTOLOAD_ACTIVE))
+                bool actives = sWorld.getConfig(CONFIG_BOOL_AUTOLOAD_ACTIVE);
+                bool specials = sWorld.getConfig(CONFIG_BOOL_SPECIALS_ACTIVE);
+                if (actives || specials)
                 {
                     for (auto& data : entry.RandomEntries)
                     {
                         if (CreatureInfo const* cinfo = GetCreatureTemplate(data.Entry))
                         {
-                            if ((cinfo->ExtraFlags & CREATURE_EXTRA_FLAG_ACTIVE) != 0)
+                            if (actives && cinfo->HasFlag(CREATURE_EXTRA_FLAG_ACTIVE))
                             {
                                 entry.Active = true;
+                                break;
+                            }
+                            else if (specials && cinfo->IsSpecialActive())
+                            {
+                                entry.Large = true;
                                 break;
                             }
                         }
@@ -1677,15 +1701,22 @@ void ObjectMgr::LoadSpawnGroups()
                 auto& goDynguidsForMap = m_dynguidGameobjectDbGuids[data->mapid];
                 goDynguidsForMap.erase(std::remove(goDynguidsForMap.begin(), goDynguidsForMap.end(), guidData.DbGuid), goDynguidsForMap.end());
                 newContainer->spawnGroupByGuidMap.emplace(std::make_pair(guidData.DbGuid, uint32(TYPEID_GAMEOBJECT)), &entry);
-                if (sWorld.getConfig(CONFIG_BOOL_AUTOLOAD_ACTIVE))
+                bool actives = sWorld.getConfig(CONFIG_BOOL_AUTOLOAD_ACTIVE);
+                bool specials = sWorld.getConfig(CONFIG_BOOL_SPECIALS_ACTIVE);
+                if (actives || specials)
                 {
                     for (auto& data : entry.RandomEntries)
                     {
-                        if (CreatureInfo const* cinfo = GetCreatureTemplate(data.Entry))
+                        if (GameObjectInfo const* goInfo = GetGameObjectInfo(data.Entry))
                         {
-                            if ((cinfo->ExtraFlags & CREATURE_EXTRA_FLAG_ACTIVE) != 0)
+                            if (actives && (goInfo->ExtraFlags & GAMEOBJECT_EXTRA_FLAG_ACTIVE) != 0)
                             {
                                 entry.Active = true;
+                                break;
+                            }
+                            else if (specials && goInfo->IsLargeOrBiggerGameObject())
+                            {
+                                entry.Large = true;
                                 break;
                             }
                         }
@@ -1870,7 +1901,7 @@ void ObjectMgr::LoadCreatureModelInfo()
         if (!raceEntry)
             continue;
 
-        if (!((1 << (race - 1)) & RACEMASK_ALL_PLAYABLE))
+        if (!(convertEnumToFlag(race) & RACEMASK_ALL_PLAYABLE))
             continue;
 
         if (CreatureModelInfo const* minfo = GetCreatureModelInfo(raceEntry->model_f))
@@ -2360,8 +2391,10 @@ void ObjectMgr::LoadCreatures()
         {
             AddCreatureToGrid(guid, &data);
 
-            if (sWorld.getConfig(CONFIG_BOOL_AUTOLOAD_ACTIVE) && cInfo && cInfo->ExtraFlags & CREATURE_EXTRA_FLAG_ACTIVE)
+            if (sWorld.getConfig(CONFIG_BOOL_AUTOLOAD_ACTIVE) && cInfo && cInfo->HasFlag(CREATURE_EXTRA_FLAG_ACTIVE))
                 m_activeCreatures.emplace(data.mapid, guid);
+            else if (sWorld.getConfig(CONFIG_BOOL_SPECIALS_ACTIVE) && cInfo && cInfo->IsSpecialActive())
+                m_largeCreatures.emplace(data.mapid, guid);
         }
 
         // reset the entry to 0; this will be processed by Creature::GetCreatureConditionalSpawnEntry
@@ -2581,6 +2614,8 @@ void ObjectMgr::LoadGameObjects()
 
             if (sWorld.getConfig(CONFIG_BOOL_AUTOLOAD_ACTIVE) && gInfo && gInfo->ExtraFlags & GAMEOBJECT_EXTRA_FLAG_ACTIVE)
                 m_activeGameObjects.emplace(data.mapid, guid);
+            else if (sWorld.getConfig(CONFIG_BOOL_SPECIALS_ACTIVE) && gInfo && gInfo->IsLargeOrBiggerGameObject())
+                m_largeGameObjects.emplace(data.mapid, guid);
         }
 
         ++count;
@@ -2715,6 +2750,8 @@ void ObjectMgr::LoadGameObjectTemplateAddons()
 
 			gameObjectAddon.artKits[i] = artKitID;
 		}
+
+        ++count;
 	} while (result->NextRow());
 
     sLog.outString(">> Loaded %u gameobject_template_addon entries", count);
@@ -3662,14 +3699,14 @@ void ObjectMgr::LoadPlayerInfo()
             float  orientation   = fields[7].GetFloat();
 
             ChrRacesEntry const* rEntry = sChrRacesStore.LookupEntry(current_race);
-            if (!rEntry || !((1 << (current_race - 1)) & RACEMASK_ALL_PLAYABLE))
+            if (!rEntry || !(convertEnumToFlag(current_race) & RACEMASK_ALL_PLAYABLE))
             {
                 sLog.outErrorDb("Wrong race %u in `playercreateinfo` table, ignoring.", current_race);
                 continue;
             }
 
             ChrClassesEntry const* cEntry = sChrClassesStore.LookupEntry(current_class);
-            if (!cEntry || !((1 << (current_class - 1)) & CLASSMASK_ALL_PLAYABLE))
+            if (!cEntry || !(convertEnumToFlag(current_class) & CLASSMASK_ALL_PLAYABLE))
             {
                 sLog.outErrorDb("Wrong class %u in `playercreateinfo` table, ignoring.", current_class);
                 continue;
@@ -3737,14 +3774,14 @@ void ObjectMgr::LoadPlayerInfo()
                 uint32 current_class = fields[1].GetUInt32();
 
                 ChrRacesEntry const* rEntry = sChrRacesStore.LookupEntry(current_race);
-                if (!rEntry || !((1 << (current_race - 1)) & RACEMASK_ALL_PLAYABLE))
+                if (!rEntry || !(convertEnumToFlag(current_race) & RACEMASK_ALL_PLAYABLE))
                 {
                     sLog.outErrorDb("Wrong race %u in `playercreateinfo_item` table, ignoring.", current_race);
                     continue;
                 }
 
                 ChrClassesEntry const* cEntry = sChrClassesStore.LookupEntry(current_class);
-                if (!cEntry || !((1 << (current_class - 1)) & CLASSMASK_ALL_PLAYABLE))
+                if (!cEntry || !(convertEnumToFlag(current_class) & CLASSMASK_ALL_PLAYABLE))
                 {
                     sLog.outErrorDb("Wrong class %u in `playercreateinfo_item` table, ignoring.", current_class);
                     continue;
@@ -3836,12 +3873,12 @@ void ObjectMgr::LoadPlayerInfo()
 
                 for (uint32 raceIndex = RACE_HUMAN; raceIndex < MAX_RACES; ++raceIndex)
                 {
-                    const uint32 raceIndexMask = (1 << (raceIndex - 1));
+                    const uint32 raceIndexMask = convertEnumToFlag(raceIndex);
                     if (!raceMask || (raceMask & raceIndexMask))
                     {
                         for (uint32 classIndex = CLASS_WARRIOR; classIndex < MAX_CLASSES; ++classIndex)
                         {
-                            const uint32 classIndexMask = (1 << (classIndex - 1));
+                            const uint32 classIndexMask = convertEnumToFlag(classIndex);
                             if (!classMask || (classMask & classIndexMask))
                             {
                                 bool obtainable = false;
@@ -3915,14 +3952,14 @@ void ObjectMgr::LoadPlayerInfo()
                 uint32 current_class = fields[1].GetUInt32();
 
                 ChrRacesEntry const* rEntry = sChrRacesStore.LookupEntry(current_race);
-                if (!rEntry || !((1 << (current_race - 1)) & RACEMASK_ALL_PLAYABLE))
+                if (!rEntry || !(convertEnumToFlag(current_race) & RACEMASK_ALL_PLAYABLE))
                 {
                     sLog.outErrorDb("Wrong race %u in `playercreateinfo_spell` table, ignoring.", current_race);
                     continue;
                 }
 
                 ChrClassesEntry const* cEntry = sChrClassesStore.LookupEntry(current_class);
-                if (!cEntry || !((1 << (current_class - 1)) & CLASSMASK_ALL_PLAYABLE))
+                if (!cEntry || !(convertEnumToFlag(current_class) & CLASSMASK_ALL_PLAYABLE))
                 {
                     sLog.outErrorDb("Wrong class %u in `playercreateinfo_spell` table, ignoring.", current_class);
                     continue;
@@ -3975,14 +4012,14 @@ void ObjectMgr::LoadPlayerInfo()
                 uint32 current_class = fields[1].GetUInt32();
 
                 ChrRacesEntry const* rEntry = sChrRacesStore.LookupEntry(current_race);
-                if (!rEntry || !((1 << (current_race - 1)) & RACEMASK_ALL_PLAYABLE))
+                if (!rEntry || !(convertEnumToFlag(current_race) & RACEMASK_ALL_PLAYABLE))
                 {
                     sLog.outErrorDb("Wrong race %u in `playercreateinfo_action` table, ignoring.", current_race);
                     continue;
                 }
 
                 ChrClassesEntry const* cEntry = sChrClassesStore.LookupEntry(current_class);
-                if (!cEntry || !((1 << (current_class - 1)) & CLASSMASK_ALL_PLAYABLE))
+                if (!cEntry || !convertEnumToFlag((current_class) & CLASSMASK_ALL_PLAYABLE))
                 {
                     sLog.outErrorDb("Wrong class %u in `playercreateinfo_action` table, ignoring.", current_class);
                     continue;
@@ -4132,14 +4169,14 @@ void ObjectMgr::LoadPlayerInfo()
             uint32 current_class = fields[1].GetUInt32();
 
             ChrRacesEntry const* rEntry = sChrRacesStore.LookupEntry(current_race);
-            if (!rEntry || !((1 << (current_race - 1)) & RACEMASK_ALL_PLAYABLE))
+            if (!rEntry || !(convertEnumToFlag(current_race) & RACEMASK_ALL_PLAYABLE))
             {
                 sLog.outErrorDb("Wrong race %u in `player_levelstats` table, ignoring.", current_race);
                 continue;
             }
 
             ChrClassesEntry const* cEntry = sChrClassesStore.LookupEntry(current_class);
-            if (!cEntry || !((1 << (current_class - 1)) & CLASSMASK_ALL_PLAYABLE))
+            if (!cEntry || !(convertEnumToFlag(current_class) & CLASSMASK_ALL_PLAYABLE))
             {
                 sLog.outErrorDb("Wrong class %u in `player_levelstats` table, ignoring.", current_class);
                 continue;
@@ -4181,13 +4218,13 @@ void ObjectMgr::LoadPlayerInfo()
     for (int race = 1; race < MAX_RACES; ++race)
     {
         // skip nonexistent races
-        if (!((1 << (race - 1)) & RACEMASK_ALL_PLAYABLE) || !sChrRacesStore.LookupEntry(race))
+        if (!(convertEnumToFlag(race) & RACEMASK_ALL_PLAYABLE) || !sChrRacesStore.LookupEntry(race))
             continue;
 
         for (int class_ = 1; class_ < MAX_CLASSES; ++class_)
         {
             // skip nonexistent classes
-            if (!((1 << (class_ - 1)) & CLASSMASK_ALL_PLAYABLE) || !sChrClassesStore.LookupEntry(class_))
+            if (!(convertEnumToFlag(class_) & CLASSMASK_ALL_PLAYABLE) || !sChrClassesStore.LookupEntry(class_))
                 continue;
 
             PlayerInfo* pInfo = &playerInfo[race][class_];
@@ -4663,7 +4700,7 @@ void ObjectMgr::LoadQuests()
                           // 124                   125                     126                     127
                           "OfferRewardEmoteDelay1, OfferRewardEmoteDelay2, OfferRewardEmoteDelay3, OfferRewardEmoteDelay4,"
                           // 128        129             130              131              132              133              134              135                136       137
-                          "StartScript, CompleteScript, RewMaxRepValue1, RewMaxRepValue2, RewMaxRepValue3, RewMaxRepValue4, RewMaxRepValue5, RequiredCondition, MaxLevel, ReputationSpilloverMask"
+                          "StartScript, CompleteScript, RewMaxRepValue1, RewMaxRepValue2, RewMaxRepValue3, RewMaxRepValue4, RewMaxRepValue5, RequiredCondition, MaxLevel, RewFactionFlags"
 
                           " FROM quest_template");
     if (!queryResult)
@@ -6590,7 +6627,7 @@ void ObjectMgr::ReturnOrDeleteOldMails(bool serverUp)
 
         Player* pl = nullptr;
         if (serverUp)
-            pl = GetPlayer(m->receiverGuid);
+            pl = GetPlayer(m->receiverGuid, false);
         if (pl)
         {
             // this code will run very improbably (the time is between 4 and 5 am, in game is online a player, who has old mail
@@ -7576,10 +7613,9 @@ std::vector<uint32> ObjectMgr::LoadGameobjectInfo()
             {
                 if (goInfo->trap.lockId)
                     CheckGOLockId(goInfo, goInfo->trap.lockId, 0);
-                /* disable check for while, too many nonexistent spells
+
                 if (goInfo->trap.spellId)                   // spell
-                    CheckGOSpellId(goInfo,goInfo->trap.spellId,3);
-                */
+                    CheckGOSpellId(goInfo, goInfo->trap.spellId, 3);
                 break;
             }
             case GAMEOBJECT_TYPE_CHAIR:                     // 7
@@ -7799,6 +7835,62 @@ void ObjectMgr::LoadPetNumber()
     bar.step();
 
     sLog.outString(">> Loaded the max pet number: %d", m_PetNumbers.GetNextAfterMaxUsed() - 1);
+    sLog.outString();
+}
+
+void ObjectMgr::LoadPetAutocastInfo()
+{
+    std::shared_ptr<PetAutocastSpellMap> newContainer = std::make_shared<PetAutocastSpellMap>();
+    uint32 count = 0;
+    auto queryResult = WorldDatabase.Query("SELECT CreatureEntry,SpellId,CombatCondition,TargetId,Comments FROM pet_autocast_spell_list");
+
+    if (queryResult)
+    {
+        BarGoLink bar(queryResult->GetRowCount());
+
+        do
+        {
+            bar.step();
+
+            Field* fields = queryResult->Fetch();
+            uint32 entry = fields[0].GetUInt32();
+            uint32 spellId = fields[1].GetUInt32();
+
+            SpellEntry const* spellInfo = sSpellTemplate.LookupEntry<SpellEntry>(spellId);
+            if (!spellInfo)
+            {
+                sLog.outErrorDb("LoadPetAutocastInfo: Invalid pet_autocast_spell_list %u spell %u does not exist. Skipping.", entry, spellId);
+                continue;
+            }
+
+            int32 combatCondition = fields[2].GetInt32();
+            int32 targetId = fields[3].GetInt32();
+
+            auto itr = m_spellListContainer->targeting.find(targetId);
+            if (itr == m_spellListContainer->targeting.end())
+            {
+                sLog.outErrorDb("LoadPetAutocastInfo: Invalid pet_autocast_spell_list %u target %u. Skipping.", entry, targetId);
+                continue;
+            }
+
+            std::string comments = fields[4].GetCppString();
+
+            PetAutocastSpellList autocastListEntry;
+            autocastListEntry.creatureEntry = entry;
+            autocastListEntry.spellId = spellId;
+            autocastListEntry.combatCondition = combatCondition;
+            autocastListEntry.targetId = targetId;
+
+            auto pair = std::make_pair(entry, spellId);
+            (*newContainer).emplace(pair, autocastListEntry);
+
+            ++count;
+        } while (queryResult->NextRow());
+    }
+
+    m_petAutocastContainer = newContainer;
+
+    sLog.outString(">> Loaded %u pet autocast infos", count);
     sLog.outString();
 }
 
@@ -9507,7 +9599,18 @@ void ObjectMgr::LoadTrainers(char const* tableName, bool isTemplates)
         for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
         {
             if (spellinfo->Effect[i] == SPELL_EFFECT_LEARN_SPELL && spellinfo->EffectTriggerSpell[i])
-                trainerSpell.learnedSpell.push_back(spellinfo->EffectTriggerSpell[i]);
+            {
+                switch (spellinfo->EffectImplicitTargetA[i])
+                {
+                    case TARGET_NONE:
+                    case TARGET_UNIT_CASTER:
+                        // ...looks like the specified spell is actually a trainer's spell casted on a player to teach another spell
+                        // Trainer's spells can teach more than one spell (up to number of effects)
+                        // Self-casts listed in trainer's lists usually come from recipes which were made trainable in a later patch
+                        trainerSpell.learnedSpell.push_back(spellinfo->EffectTriggerSpell[i]);
+                        break;
+                }
+            }
         }
 
         for (auto& learnedSpell : trainerSpell.learnedSpell)
@@ -9674,6 +9777,39 @@ void ObjectMgr::LoadVendorTemplates()
         sLog.outErrorDb("Table `npc_vendor_template` has vendor template %u not used by any vendors ", vendor_id);
 }
 
+void ObjectMgr::LoadVendors()
+{
+    LoadVendors("npc_vendor", false);
+
+    for (uint32 i = 1; i < sCreatureStorage.GetMaxEntry(); ++i)
+    {
+        if (CreatureInfo const* cInfo = sCreatureStorage.LookupEntry<CreatureInfo>(i))
+        {
+            if (cInfo->VendorTemplateId)
+            {
+                auto itrVendorTemplate = m_mCacheVendorTemplateItemMap.find(cInfo->VendorTemplateId);
+                if (itrVendorTemplate == m_mCacheVendorTemplateItemMap.end())
+                    continue;
+
+                auto itrVendor = m_mCacheVendorItemMap.find(cInfo->Entry);
+                if (itrVendor == m_mCacheVendorItemMap.end())
+                    continue;
+
+                VendorItemData const& dataTemplate = itrVendorTemplate->second;
+                VendorItemData const& dataVendor = itrVendor->second;
+                for (auto& itemTemplate : dataTemplate.m_items)
+                {
+                    for (auto& itemVendor : dataVendor.m_items)
+                    {
+                        if (itemTemplate->item == itemVendor->item)
+                            sLog.outErrorDb("Creature (Entry: %u) has VendorTemplateId = %u that has same item in both npc_vendor and npc_vendor_template.", cInfo->Entry, cInfo->VendorTemplateId);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /* This function is supposed to take care of three things:
  *  1) Load Transports on Map or on Continents
  *  2) Load Active Npcs on Map or Continents
@@ -9710,6 +9846,26 @@ void ObjectMgr::LoadActiveEntities(Map* _map)
     }
 
     // Load Transports on Map _map
+}
+
+void ObjectMgr::LoadLargeEntities(Map* _map)
+{
+    if (sWorld.isForceLoadMap(_map->GetId())) // handled by active
+        return;
+
+    auto bounds = m_largeCreatures.equal_range(_map->GetId());
+    for (auto itr = bounds.first; itr != bounds.second; ++itr)
+    {
+        CreatureData const& data = mCreatureDataMap[itr->second];
+        _map->ForceLoadGrid(data.posX, data.posY);
+    }
+
+    bounds = m_largeGameObjects.equal_range(_map->GetId());
+    for (auto itr = bounds.first; itr != bounds.second; ++itr)
+    {
+        GameObjectData const& data = mGameObjectDataMap[itr->second];
+        _map->ForceLoadGrid(data.posX, data.posY);
+    }
 }
 
 void ObjectMgr::LoadNpcGossips()
@@ -10385,10 +10541,12 @@ void ObjectMgr::LoadCreatureTemplateSpells(std::shared_ptr<CreatureSpellListCont
                 spell.DisabledForAI = !spellInfo || spellInfo->HasAttribute(SPELL_ATTR_EX_NO_AUTOCAST_AI);
                 spells.emplace(i, spell);
             }
+
+            ++count;
         } while (result->NextRow());
     }
 
-    sLog.outString(">> Loaded %u creature_cooldowns definitions", count);
+    sLog.outString(">> Loaded %u creature_template_spells definitions", count);
     sLog.outString();
 }
 
@@ -10424,6 +10582,7 @@ void ObjectMgr::LoadCreatureCooldowns()
                 continue;
             }
             m_creatureCooldownMap[entry][spellId] = std::make_pair(cooldownMin, cooldownMax);
+            ++count;
         } while (queryResult->NextRow());
     }
 

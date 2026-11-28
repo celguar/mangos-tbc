@@ -54,11 +54,14 @@ void DynamicObject::RemoveFromWorld()
         GetMap()->GetObjectsStore().erase<DynamicObject>(GetObjectGuid(), (DynamicObject*)nullptr);
     }
 
-    Object::RemoveFromWorld();
+    WorldObject::RemoveFromWorld();
 }
 
 bool DynamicObject::Create(uint32 guidlow, Unit* caster, uint32 spellId, SpellEffectIndex effIndex, float x, float y, float z, int32 duration, float radius, DynamicObjectType type, SpellTarget target, int32 damage, int32 basePoints)
 {
+    if (!guidlow)                                           // no free map guid counter, already logged
+        return false;
+
     WorldObject::_Create(guidlow, HIGHGUID_DYNAMICOBJECT, caster->GetPhaseMask());
     SetMap(caster->GetMap());
     Relocate(x, y, z, 0);
@@ -158,6 +161,8 @@ void DynamicObject::Update(const uint32 /*diff*/)
 void DynamicObject::Delete()
 {
     SendObjectDeSpawnAnim(GetObjectGuid());
+    if (!GetMap()->IsUpdateObjectTick())
+        DestroyOnClientsIAmAt();
     AddObjectToRemoveList();
 }
 

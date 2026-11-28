@@ -123,7 +123,7 @@ namespace Movement
         }
 
         PacketBuilder::WriteMonsterMove(move_spline, data);
-        unit.SendMessageToAllWhoSeeMe(data, true);
+        unit.SendMessageToAllWhoSeeMeMove(data, ObjectGuid());
 
         return move_spline.Duration();
     }
@@ -183,14 +183,14 @@ namespace Movement
         data << real_position.x << real_position.y << real_position.z;
         data << move_spline.GetId();
         data << uint8(MonsterMoveStop);
-        unit.SendMessageToAllWhoSeeMe(data, true);
+        unit.SendMessageToAllWhoSeeMeMove(data, ObjectGuid());
     }
 
     MoveSplineInit::MoveSplineInit(Unit& m) : unit(m)
     {
         // mix existing state into new
         args.flags.runmode = !unit.m_movementInfo.HasMovementFlag(MOVEFLAG_WALK_MODE);
-        args.flags.flying = unit.m_movementInfo.HasMovementFlag((MovementFlags)(MOVEFLAG_CAN_FLY | MOVEFLAG_HOVER | MOVEFLAG_FLYING | MOVEFLAG_LEVITATING));
+        args.flags.flying = unit.m_movementInfo.HasMovementFlag((MovementFlags)(MOVEFLAG_FLYING | MOVEFLAG_HOVER | MOVEFLAG_CAN_FLY | MOVEFLAG_LEVITATING));
     }
 
     void MoveSplineInit::SetFacing(const WorldObject* target)

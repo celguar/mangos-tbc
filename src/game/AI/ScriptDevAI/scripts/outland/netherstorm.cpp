@@ -1809,6 +1809,9 @@ struct npc_drijyaAI : public npc_escortAI
 
     void WaypointReached(uint32 uiPointId) override
     {
+        if (!HasEscortState(STATE_ESCORT_ESCORTING))
+            return;
+
         switch (uiPointId)
         {
             case 1:
@@ -1889,6 +1892,10 @@ struct npc_drijyaAI : public npc_escortAI
                     pPlayer->RewardPlayerAndGroupAtEventExplored(QUEST_ID_WARP_GATE, m_creature);
                 }
                 m_creature->ClearTemporaryFaction();
+                m_creature->GetMotionMaster()->Clear(false, true);
+                m_creature->GetMotionMaster()->MoveIdle();
+                End();
+                m_creature->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_QUESTGIVER);
                 break;
         }
     }
@@ -2236,6 +2243,8 @@ enum
     SPELL_DIMENSIUS_FEEDING     = 37450,
     SPELL_SHADOW_SPIRAL         = 37500,
     SPELL_SHADOW_VAULT          = 37412,
+    SPELL_CONSUME               = 37422,
+    SPELL_LOGIC_TICK            = 37425, // unk
 
     NPC_SPAWN_OF_DIMENSIUS      = 21780,
     NPC_CAPTAIN_SAEED           = 20985,
@@ -2251,7 +2260,8 @@ struct npc_dimensiusAI : public Scripted_NoMovementAI
 
     uint32 m_uiSpiralTimer;
     uint32 m_uiVaultTimer;
-    uint32 m_uiRainTimer;
+    uint32 m_uiConsumeTimer;
+    uint32 m_uiRainTimer;    
     uint8 m_uiRainIndex;
     uint8 m_uiSpawnsDead;
 
@@ -2261,6 +2271,7 @@ struct npc_dimensiusAI : public Scripted_NoMovementAI
     {
         m_uiSpiralTimer = 1000;
         m_uiVaultTimer  = urand(5000, 10000);
+        m_uiConsumeTimer = urand(20000, 30000);
         m_uiRainTimer   = 0;
         m_uiRainIndex   = urand(0, 4);
         m_uiSpawnsDead  = 0;
@@ -2365,6 +2376,14 @@ struct npc_dimensiusAI : public Scripted_NoMovementAI
         }
         else
             m_uiVaultTimer -= uiDiff;
+
+        if (m_uiConsumeTimer < uiDiff)
+        {
+            if (DoCastSpellIfCan(nullptr, SPELL_CONSUME) == CAST_OK)
+                m_uiConsumeTimer = urand(20000, 30000);
+        }
+        else
+            m_uiConsumeTimer -= uiDiff;
 
         DoMeleeAttackIfReady();
     }
@@ -3961,6 +3980,8 @@ enum PhaseHunterData
     NPC_PHASE_HUNTER_ENTRY = 18879,
     NPC_DRAINED_PHASE_HUNTER_ENTRY = 19595
 };
+
+// 34219 - Recharging Battery
 struct RechargingBatterySpellScript : public SpellScript, public AuraScript
 {
     SpellCastResult OnCheckCast(Spell* spell, bool /*strict*/) const override
@@ -3977,6 +3998,43 @@ struct RechargingBatterySpellScript : public SpellScript, public AuraScript
         if (!apply)
             if (aura->GetTarget()->HasAuraState(AURA_STATE_HEALTHLESS_35_PERCENT))
                 static_cast<Creature*>(aura->GetTarget())->UpdateEntry(NPC_DRAINED_PHASE_HUNTER_ENTRY);
+    }
+};
+
+enum
+{
+    NPC_SUNDERED_RUMBLER = 18881,
+    NPC_WARP_ABERRATION = 18865,
+};
+
+// 34520 - Elemental Power Extractor
+struct ElementalPowerExtractor : public SpellScript
+{
+    SpellCastResult OnCheckCast(Spell* spell, bool /*strict*/) const override
+    {
+        Unit* target = spell->m_targets.getUnitTarget();
+        if (!target || (target->GetEntry() != NPC_SUNDERED_RUMBLER && target->GetEntry() != NPC_WARP_ABERRATION))
+            return SPELL_FAILED_BAD_TARGETS;
+        return SPELL_CAST_OK;
+    }
+};
+
+enum
+{
+    EMOTE_DETONATE = 19414,
+    SPELL_MANA_BURN_SUICIDE = 36484,
+};
+
+// 36485 - Avenger Trigger Death
+struct AvengerTriggerDetonation : public SpellScript
+{
+    void OnEffectExecute(Spell* spell, SpellEffectIndex /*effIdx*/) const override
+    {
+        if (!spell->GetUnitTarget())
+            return;
+
+        DoBroadcastText(EMOTE_DETONATE, spell->GetUnitTarget(), spell->GetCaster());
+        spell->GetUnitTarget()->CastSpell(nullptr, SPELL_MANA_BURN_SUICIDE, TRIGGERED_OLD_TRIGGERED);
     }
 };
 
@@ -4102,4 +4160,6 @@ void AddSC_netherstorm()
     RegisterSpellScript<ScrapReaverSpell>("spell_scrap_reaver_spell");
     RegisterSpellScript<MentalInterferenceSpellScript>("spell_mental_interference");
     RegisterSpellScript<RechargingBatterySpellScript>("spell_recharging_battery");    
+    RegisterSpellScript<ElementalPowerExtractor>("spell_elemental_power_extractor");
+    RegisterSpellScript<AvengerTriggerDetonation>("spell_avenger_trigger_detonation");
 }

@@ -76,6 +76,7 @@ enum MovementGeneratorType
     EXTERNAL_WAYPOINT_FINISHED_LAST = 20,                   // Only used in UnitAI::MovementInform when the waittime of the last wp is finished The pathId >= 0 is added as additional value
 
     FORMATION_MOTION_TYPE           = 21,                   // TargetedMovementGenerator.h
+    MOVEMENT_TYPE_MAX
 };
 
 enum MMCleanFlag
@@ -134,7 +135,7 @@ class MotionMaster : private std::stack<MovementGenerator*>
 
         void MoveIdle();
         void MoveRandomAroundPoint(float x, float y, float z, float radius, float verticalZ = 0.0f, uint32 timer = 0, bool walk = true);
-        void MoveTargetedHome(bool runHome = true);
+        void MoveTargetedHome(bool runHome = true, bool evade = false);
         void MoveFollow(Unit* target, float dist, float angle, bool asMain = false, bool alwaysBoost = false);
         void MoveInFormation(FormationSlotDataSPtr& sData, bool asMain = false);
         void MoveStay(float x, float y, float z, float o = 0, bool asMain = false);
@@ -181,6 +182,7 @@ class MotionMaster : private std::stack<MovementGenerator*>
 
     private:
         void Mutate(MovementGenerator* m);                  // use Move* functions instead
+        void InitializeObjectUpdateTimer(const MovementGeneratorType type);
 
         void DirectClean(bool reset, bool all);
         void DelayedClean(bool reset, bool all);

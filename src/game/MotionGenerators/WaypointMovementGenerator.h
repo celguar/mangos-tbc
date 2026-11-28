@@ -75,7 +75,7 @@ class WaypointMovementGenerator<Creature>
             i_nextMoveTime(0), m_scriptTime(0), m_lastReachedWaypoint(0), m_pathId(0),
             m_pathDuration(0), m_PathOrigin(), m_speedChanged(false), m_forcedMovement(FORCED_MOVEMENT_NONE)
         {}
-        ~WaypointMovementGenerator() { i_path = nullptr; }
+        ~WaypointMovementGenerator() override { i_path = nullptr; }
         void Initialize(Creature& creature);
         void Interrupt(Creature&);
         void Finalize(Creature&);
@@ -85,7 +85,8 @@ class WaypointMovementGenerator<Creature>
 
         MovementGeneratorType GetMovementGeneratorType() const override { return WAYPOINT_MOTION_TYPE; }
 
-        bool GetResetPosition(Creature&, float& /*x*/, float& /*y*/, float& /*z*/, float& /*o*/) const;
+        bool GetResetPosition(Creature&, Position& pos) const;
+        void SetResetPosition(Creature&, Position const& pos);
         uint32 getLastReachedWaypoint() const { return m_lastReachedWaypoint; }
         void GetPathInformation(uint32& pathId, WaypointPathOrigin& wpOrigin) const { pathId = m_pathId; wpOrigin = m_PathOrigin; }
         void GetPathInformation(std::ostringstream& oss) const;

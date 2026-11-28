@@ -28,7 +28,6 @@
 #include "Master.h"
 #include "SystemConfig.h"
 #include "AuctionHouseBot/AuctionHouseBot.h"
-#include "PlayerBot/config.h"
 
 #include <openssl/opensslv.h>
 #include <openssl/crypto.h>
@@ -41,6 +40,10 @@
 
 #include <iostream>
 #include <string>
+
+#ifdef ENABLE_PLAYERBOTS
+#include "playerbot/PlayerbotAIConfig.h"
+#endif
 
 #ifdef _WIN32
 #include "Platform/ServiceWin32.h"
@@ -68,14 +71,14 @@ uint32 realmID;                                             ///< Id of the realm
 /// Launch the mangos server
 int main(int argc, char* argv[])
 {
-    std::string auctionBotConfig, configFile, playerBotConfig, serviceParameter;
+    std::string auctionBotConfig, configFile, aiPlayerBotConfig, serviceParameter;
 
     boost::program_options::options_description desc("Allowed options");
     desc.add_options()
     ("ahbot,a", boost::program_options::value<std::string>(&auctionBotConfig), "ahbot configuration file")
     ("config,c", boost::program_options::value<std::string>(&configFile)->default_value(_MANGOSD_CONFIG), "configuration file")
-#ifdef BUILD_DEPRECATED_PLAYERBOT
-    ("playerbot,p", boost::program_options::value<std::string>(&playerBotConfig)->default_value(_D_PLAYERBOT_CONFIG), "playerbot configuration file")
+#ifdef ENABLE_PLAYERBOTS
+    ("aiplayerbot,p", boost::program_options::value<std::string>(&aiPlayerBotConfig)->default_value(_D_AIPLAYERBOT_CONFIG), "aiplayerbot configuration file")
 #endif
     ("help,h", "prints usage")
     ("version,v", "print version and exit")
@@ -116,9 +119,9 @@ int main(int argc, char* argv[])
     if (vm.count("ahbot"))
         sAuctionHouseBot.SetConfigFileName(auctionBotConfig);
 
-#ifdef BUILD_DEPRECATED_PLAYERBOT
-    if (vm.count("playerbot"))
-        _PLAYERBOT_CONFIG = playerBotConfig;
+#ifdef ENABLE_PLAYERBOTS
+    if (vm.count("aiplayerbot"))
+        _D_AIPLAYERBOT_CONFIG = aiPlayerBotConfig;
 #endif
 
 #ifdef _WIN32                                                // windows service command need execute before config read

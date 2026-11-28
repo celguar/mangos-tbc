@@ -94,7 +94,7 @@ enum SpellAuraHolderState
 class SpellAuraHolder
 {
     public:
-        SpellAuraHolder(SpellEntry const* spellproto, Unit* target, WorldObject* caster, Item* castItem, SpellEntry const* triggeredBy);
+        SpellAuraHolder(SpellEntry const* spellproto, Unit* target, WorldObject* caster, ObjectGuid castItemGuid, SpellEntry const* triggeredBy);
         ~SpellAuraHolder();
         Aura* m_auras[MAX_EFFECT_INDEX];
 
@@ -103,7 +103,7 @@ class SpellAuraHolder
         void ApplyAuraModifiers(bool apply, bool real = false);
         void _AddSpellAuraHolder();
         void _RemoveSpellAuraHolder();
-        void HandleSpellSpecificBoosts(bool apply);
+        void HandleSpellSpecificBoosts(bool apply, AuraRemoveMode mode = AURA_REMOVE_BY_DEFAULT);
         void CleanupTriggeredSpells();
 
         void setDiminishGroup(DiminishingGroup group) { m_AuraDRGroup = group; }
@@ -194,12 +194,15 @@ class SpellAuraHolder
         void LoginAuraDuration();
         void ForceUpdateAuraDuration();
         void SendAuraDuration();
+        WorldPacket BuildAuraDurationToCaster(uint32 slot = MAX_AURAS);
         void SendAuraDurationToCaster(Player* caster, uint32 slot = MAX_AURAS);
         void SendAuraDurationToCasterNeedUpdate(Player* caster);
 
         void SetAura(uint32 slot, bool remove) { m_target->SetUInt32Value(UNIT_FIELD_AURA + slot, remove ? 0 : GetId()); }
         void SetAuraFlag(uint32 slot, bool add);
         void SetAuraLevel(uint32 slot, uint32 level);
+
+        bool HasPeriodicAura() const;
 
         void SetCreationDelayFlag();
 
@@ -533,7 +536,7 @@ class Aura
         // hooks
         void OnAuraInit();
         int32 OnAuraValueCalculate(Unit* caster, int32 currentValue, Item* castItem);
-        void OnDamageCalculate(Unit* victim, Unit* attacker, int32& advertisedBenefit, float& totalMod);
+        void OnDamageCalculate(Unit* attacker, Unit* victim, int32& advertisedBenefit, float& totalMod);
         void OnCritChanceCalculate(Unit const* victim, float& chance, SpellEntry const* spellInfo);
         void OnApply(bool apply);
         void OnAfterApply(bool apply);
@@ -607,7 +610,7 @@ class AreaAura : public Aura
 {
     public:
         AreaAura(SpellEntry const* spellproto, SpellEffectIndex eff, int32 const* currentDamage, int32 const* currentBasePoints, SpellAuraHolder* holder, Unit* target, Unit* caster = nullptr, Item* castItem = nullptr, uint32 originalRankSpellId = 0);
-        virtual ~AreaAura();
+        virtual ~AreaAura() override;
 
         bool OnAreaAuraCheckTarget(Unit* target) const;
     protected:
@@ -622,7 +625,7 @@ class PersistentAreaAura : public Aura
 {
     public:
         PersistentAreaAura(SpellEntry const* spellproto, SpellEffectIndex eff, int32 const* currentDamage, int32 const* currentBasePoints, SpellAuraHolder* holder, Unit* target, Unit* caster = nullptr, Item* castItem = nullptr);
-        virtual ~PersistentAreaAura();
+        virtual ~PersistentAreaAura() override;
     protected:
         void Update(uint32 diff) override;
 };
@@ -632,12 +635,12 @@ class GameObjectAura : public Aura
 {
     public:
         GameObjectAura(SpellEntry const* spellproto, SpellEffectIndex eff, int32 const* currentDamage, int32 const* currentBasePoints, SpellAuraHolder* holder, Unit* target, GameObject* caster);
-        virtual ~GameObjectAura();
+        virtual ~GameObjectAura() override;
 
     protected:
         void Update(uint32 diff) override;
 };
 
 Aura* CreateAura(SpellEntry const* spellproto, SpellEffectIndex eff, int32 const* currentDamage, int32 const* currentBasePoints, SpellAuraHolder* holder, Unit* target, Unit* caster = nullptr, Item* castItem = nullptr, uint64 scriptValue = 0);
-SpellAuraHolder* CreateSpellAuraHolder(SpellEntry const* spellproto, Unit* target, WorldObject* caster, Item* castItem = nullptr, SpellEntry const* triggeredBy = nullptr);
+SpellAuraHolder* CreateSpellAuraHolder(SpellEntry const* spellproto, Unit* target, WorldObject* caster, ObjectGuid castItemGuid = ObjectGuid(), SpellEntry const* triggeredBy = nullptr);
 #endif

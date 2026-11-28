@@ -67,12 +67,6 @@ else()
   message(STATUS "Build METRICs         : No  (default)")
 endif()
 
-if(BUILD_DEPRECATED_PLAYERBOT)
-  message(STATUS "Build Old Playerbot   : Yes")
-else()
-  message(STATUS "Build Old Playerbot   : No  (default)")
-endif()
-
 if(BUILD_PLAYERBOTS)
   message(STATUS "Build Playerbots      : Yes")
 else()

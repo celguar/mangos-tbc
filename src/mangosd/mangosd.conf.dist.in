@@ -148,6 +148,11 @@ Spawns.ZoneArea = 0
 #        This will allow creatures having these conditions to update their grid without any player around. Useful for running in debug mode.
 #        Default: True
 #
+#    Specials.Active
+#        Load specials - large, gigantic, infinite npcs, and update them and waypointing at all times even when no active object is near.
+#        Only loads the one grid they are in, unlike active, which loads visibility grid around them. Default should be true, but due to performance is opt-in.
+#        Default: False
+#
 #    GridCleanUpDelay
 #        Grid clean up delay (in milliseconds)
 #        Default: 300000 (5 min)
@@ -261,6 +266,7 @@ MaxOverspeedPings = 2
 GridUnload = 1
 LoadAllGridsOnMaps = ""
 Autoload.Active = 1
+Specials.Active = 0
 GridCleanUpDelay = 300000
 MapUpdateInterval = 100
 ChangeWeatherInterval = 600000
@@ -286,6 +292,11 @@ AccountData = 0
 
 ###################################################################################################################
 # SERVER LOGGING
+#
+#    LogAppend
+#        Append the new log entries to the same log file instead of clearing/overwriting it at every server start.
+#        Default: 0 - Clear/Overwrite
+#                 1 - Append
 #
 #    LogSQL
 #        Enable logging of GM commands - all SQL code will be written to a log file
@@ -338,9 +349,10 @@ AccountData = 0
 #    LogFilter_DbStrictedCheck
 #    LogFilter_SQLText
 #    LogFilter_Pathfinding
-#    LogFilter_MapsLoading
+#    LogFilter_MapLoading
 #    LogFilter_EventAiDev
 #    LogFilter_DbScriptDev
+#    LogFilter_Conditions
 #        Log filters (active by default - meaning: the filter is active, hence the log is not displayed)
 #        Default: 1 - not include with any log level
 #                 0 - include in log if log level permit
@@ -420,6 +432,7 @@ AccountData = 0
 #
 ###################################################################################################################
 
+LogAppend = 0
 LogSQL = 1
 PidFile = ""
 LogLevel = 1
@@ -434,9 +447,10 @@ LogFilter_VisibilityChanges = 1
 LogFilter_Weather = 1
 LogFilter_DbStrictedCheck = 1
 LogFilter_Pathfinding = 1
-LogFilter_MapsLoading = 1
+LogFilter_MapLoading = 1
 LogFilter_EventAiDev = 1
 LogFilter_DbScriptDev = 1
+LogFilter_Conditions = 1
 LogFilter_PeriodicAffects = 0
 LogFilter_PlayerMoves = 1
 LogFilter_SQLText = 1
@@ -1042,10 +1056,10 @@ TalentsInspecting = 1
 #                 0 (not show)
 #
 #    Corpse.AllowAllItemsShowInMasterLoot
-#        In master loot mode every one can see the loot content under or over treshold
-#        Only the master loot can still distrube it
-#                 1 (show)
-#        Default: 0 (not show)
+#        In master loot mode the other group members can see the items over the loot threshold
+#        Only the master looter can distribute them
+#        Default: 1 (show)
+#                 0 (not show)
 #
 #    Corpse.Decay.NORMAL
 #    Corpse.Decay.RARE
@@ -2033,13 +2047,23 @@ Solocraft.Sunwell5ManFix.Level = 68
 #
 #    Network.TcpNodelay
 #        TCP Nagle algorithm setting
-#        Default: 0 (enable Nagle algorithm, less traffic, more latency)
-#                 1 (TCP_NO_DELAY, disable Nagle algorithm, more traffic but less latency)
+#                 0 (enable Nagle algorithm, less traffic, more latency)
+#        Default: 1 (TCP_NO_DELAY, disable Nagle algorithm, more traffic but less latency)
 #
 #    Network.KickOnBadPacket
 #        Kick player on bad packet format.
 #        Default: 0 - do not kick
 #                 1 - kick
+#
+#    Network.PacketCooldowns
+#        Client opcodes dropped without answer when they come again before the given delay since the
+#        last accepted one, as OPCODE_NAME:milliseconds separated by spaces. Read at startup only.
+#        Names are case-sensitive; an empty value limits nothing.
+#        Retail answers a /who (CMSG_WHO) at most once every 5 seconds.
+#        A dropped CMSG_INSPECT is never asked again by the client: the inspect frame then stays
+#        without talents.
+#        Default: "CMSG_WHO:5000 CMSG_WHOIS:5000"
+#        Example: "CMSG_WHO:5000 CMSG_WHOIS:5000 CMSG_INSPECT:5000" (also limits inspection)
 #
 ###################################################################################################################
 
@@ -2048,6 +2072,7 @@ Network.OutKBuff = -1
 Network.OutUBuff = 65536
 Network.TcpNodelay = 1
 Network.KickOnBadPacket = 0
+Network.PacketCooldowns = "CMSG_WHO:5000 CMSG_WHOIS:5000"
 
 ###################################################################################################################
 # CONSOLE, REMOTE ACCESS AND SOAP

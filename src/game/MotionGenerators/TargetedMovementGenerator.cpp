@@ -694,7 +694,7 @@ bool ChaseMovementGenerator::IsReachablePositionToTarget(Unit& owner, float x, f
         float dy = y - target.GetPositionY();
         if (dx * dx + dy * dy > reach * reach)
         {
-            if (!i_target->IsJumping() && !target.IsFalling())
+            if (!target.IsFalling())
                 return false;
         }
         else if (this->i_target->IsFlying() && !owner.CanFly())
@@ -707,7 +707,7 @@ bool ChaseMovementGenerator::IsReachablePositionToTarget(Unit& owner, float x, f
     else
     {
         if (target.GetDistance(x, y, z, DIST_CALC_COMBAT_REACH, target.GetTransport()) - owner.GetCombatReach() > this->i_offset)
-            if (!i_target->IsJumping() && !i_target->IsFalling())
+            if (!i_target->IsFalling())
                 return false;
     }
     return true;
@@ -848,17 +848,17 @@ void FollowMovementGenerator::Reset(Unit& owner)
     Initialize(owner);
 }
 
-bool FollowMovementGenerator::GetResetPosition(Unit& owner, float& x, float& y, float& z, float& o) const
+bool FollowMovementGenerator::GetResetPosition(Unit& owner, Position& pos) const
 {
-    if (!_getLocation(owner, x, y, z, m_targetMoving))
+    if (!_getLocation(owner, pos.x, pos.y, pos.z, m_targetMoving))
         return false;
 
-    if (!_getOrientation(owner, o))
-        o = owner.GetAngle(x, y);
+    if (!_getOrientation(owner, pos.o))
+        pos.o = owner.GetAngle(pos.x, pos.y);
 
     // must return local coords
     if (GenericTransport* transport = owner.GetTransport())
-        transport->CalculatePassengerOffset(x, y, z, &o);
+        transport->CalculatePassengerOffset(pos.x, pos.y, pos.z, &pos.o);
 
     return true;
 }
@@ -929,13 +929,7 @@ bool FollowMovementGenerator::Move(Unit& owner, float x, float y, float z)
             if (!i_target->IsWithinLOS(x, y, (z + owner.GetCollisionHeight()), true))
                 i_target->GetPosition(x, y, z);
 
-        if (owner.GetTypeId() == TYPEID_PLAYER)
-            owner.NearTeleportTo(x, y, z, o);
-        else
-        {
-            owner.GetMap()->CreatureRelocation(static_cast<Creature*>(&owner), x, y, z, o);
-            owner.SendHeartBeat();
-        }
+        owner.NearTeleportTo(x, y, z, o);
 
         return false;
     }
@@ -1162,8 +1156,8 @@ void FollowMovementGenerator::HandleFinalizedMovement(Unit& owner)
     _reachTarget(owner);
 }
 
-FormationMovementGenerator::FormationMovementGenerator(FormationSlotDataSPtr& sData, bool main) :
-    FollowMovementGenerator(*sData->GetMaster(), sData->GetDistance(), sData->GetDistance(), main, false, false),
+FormationMovementGenerator::FormationMovementGenerator(Unit& owner, FormationSlotDataSPtr& sData, bool main) :
+    FollowMovementGenerator(owner, *sData->GetMaster(), sData->GetDistance(), sData->GetDistance(), main, false, false),
     m_slot(sData), m_lastAngle(0), m_headingToMaster(false)
 {
     if (!this->i_path)
@@ -1202,15 +1196,12 @@ void FormationMovementGenerator::Interrupt(Unit& owner)
     FollowMovementGenerator::Interrupt(owner);
 }
 
-bool FormationMovementGenerator::GetResetPosition(Unit&, float& x, float& y, float& z, float& o) const
+bool FormationMovementGenerator::GetResetPosition(Unit&, Position& pos) const
 {
     if (m_resetPoint.IsEmpty())
         return false;
 
-    x = m_resetPoint.x;
-    y = m_resetPoint.y;
-    z = m_resetPoint.z;
-    o = m_resetPoint.o;
+    pos = m_resetPoint;
 
     return true;
 }

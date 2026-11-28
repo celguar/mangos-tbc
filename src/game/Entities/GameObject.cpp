@@ -203,7 +203,10 @@ bool GameObject::Create(uint32 dbGuid, uint32 guidlow, uint32 name_id, Map* map,
         return false;
     }
 
-    Object::_Create(dbGuid, guidlow, goinfo->id, HIGHGUID_GAMEOBJECT);
+    if (!guidlow)                                           // no free map guid counter, already logged
+        return false;
+
+    Object::_Create(dbGuid, guidlow, goinfo->id, goinfo->GetHighGuid());
 
     m_goInfo = goinfo;
 
@@ -316,6 +319,10 @@ bool GameObject::Create(uint32 dbGuid, uint32 guidlow, uint32 name_id, Map* map,
     // Check if GameObject is Large, skip if map has same or better visibility (e.g. Battleground)
     if (GetGOInfo()->IsLargeGameObject() && GetVisibilityData().GetVisibilityDistance() < VISIBILITY_DISTANCE_LARGE)
         GetVisibilityData().SetVisibilityDistanceOverride(VisibilityDistanceType::Large);
+
+    if (GetGOInfo()->IsGiganticGameObject() && GetVisibilityData().GetVisibilityDistance() < VISIBILITY_DISTANCE_GIGANTIC)
+        GetVisibilityData().SetVisibilityDistanceOverride(VisibilityDistanceType::Gigantic);
+
     // set maximum visibility for some object types
     if (GetGOInfo()->IsInfiniteGameObject() && !GetVisibilityData().IsVisibilityOverridden() && GetVisibilityData().GetVisibilityDistance() < MAX_VISIBILITY_DISTANCE)
         GetVisibilityData().SetVisibilityDistanceOverride(VisibilityDistanceType::Infinite);
@@ -552,8 +559,6 @@ void GameObject::Update(const uint32 diff)
                     {
                         if (m_despawnTimer <= GetMap()->GetCurrentClockTime())
                             m_lootState = GO_JUST_DEACTIVATED;
-
-                        m_loot->Update();
                     }
                     break;
                 case GAMEOBJECT_TYPE_TRAP:
@@ -678,7 +683,7 @@ void GameObject::Update(const uint32 diff)
             {
                 SendObjectDeSpawnAnim(GetObjectGuid());
                 // reset flags
-                if (GetMap()->Instanceable())
+                if (GetMap()->Instanceable() && GetGoType() != GAMEOBJECT_TYPE_CHEST)
                 {
                     // In Instances GO_FLAG_LOCKED, GO_FLAG_INTERACT_COND or GO_FLAG_NO_INTERACT are not changed
                     uint32 currentLockOrInteractFlags = GetUInt32Value(GAMEOBJECT_FLAGS) & (GO_FLAG_LOCKED | GO_FLAG_INTERACT_COND | GO_FLAG_NO_INTERACT);
@@ -744,7 +749,10 @@ void GameObject::Update(const uint32 diff)
 
             // can be not in world at pool despawn
             if (IsInWorld())
-                UpdateObjectVisibility();
+            {
+                if (!IsUsingNewSpawningSystem()) // schedule out of range
+                    ScheduleOutOfRangeOnClientsIAmAt();
+            }
 
             m_forcedDespawn = false;
 
@@ -905,7 +913,7 @@ bool GameObject::LoadFromDB(uint32 dbGuid, Map* map, uint32 newGuid, uint32 forc
     if (map->GetGameObject(dbGuid))
         return false;
 
-    uint32 entry = forcedEntry ? forcedEntry : data->id;
+    uint32 entry = forcedEntry;
     // uint32 map_id = data->mapid;                         // already used before call
     float x = data->posX;
     float y = data->posY;
@@ -924,9 +932,13 @@ bool GameObject::LoadFromDB(uint32 dbGuid, Map* map, uint32 newGuid, uint32 forc
     if (groupEntry)
     {
         group = static_cast<GameObjectGroup*>(map->GetSpawnManager().GetSpawnGroup(groupEntry->Id));
-        if (!entry)
+        // a member loaded with its grid takes the entry its group chose for it, as when the group spawns it
+        if (!entry && group)
             entry = group->GetGuidEntry(dbGuid);
     }
+
+    if (!entry)
+        entry = data->id;
 
     if (uint32 randomEntry = sObjectMgr.GetRandomGameObjectEntry(dbGuid))
         entry = randomEntry;
@@ -942,7 +954,7 @@ bool GameObject::LoadFromDB(uint32 dbGuid, Map* map, uint32 newGuid, uint32 forc
     }
 
     if (dynguid || newGuid == 0)
-        newGuid = map->GenerateLocalLowGuid(HIGHGUID_GAMEOBJECT);
+        newGuid = map->GenerateLocalLowGuid(HIGHGUID_GAMEOBJECT, entry);
 
     if (!Create(dbGuid, newGuid, entry, map, x, y, z, ang, rotation0, rotation1, rotation2, rotation3, animprogress, GO_STATE_READY))
         return false;
@@ -956,35 +968,25 @@ bool GameObject::LoadFromDB(uint32 dbGuid, Map* map, uint32 newGuid, uint32 forc
     if (groupEntry && groupEntry->StringId)
         SetStringId(groupEntry->StringId, true);
 
-    if (!GetGOInfo()->GetDespawnPossibility() && !GetGOInfo()->IsDespawnAtAction() && data->spawntimesecsmin >= 0)
+    if (data->spawntimesecsmin >= 0)
     {
-        SetFlag(GAMEOBJECT_FLAGS, GO_FLAG_NODESPAWN);
         m_spawnedByDefault = true;
-        m_respawnDelay = 0;
-        m_respawnTime = 0;
+        m_respawnDelay = data->GetRandomRespawnTime();
+
+        m_respawnTime = map->GetPersistentState()->GetGORespawnTime(GetDbGuid());
+
+        // ready to respawn
+        if (m_respawnTime && m_respawnTime <= time(nullptr))
+        {
+            m_respawnTime = 0;
+            map->GetPersistentState()->SaveGORespawnTime(GetDbGuid(), 0);
+        }
     }
     else
     {
-        if (data->spawntimesecsmin >= 0)
-        {
-            m_spawnedByDefault = true;
-            m_respawnDelay = data->GetRandomRespawnTime();
-
-            m_respawnTime  = map->GetPersistentState()->GetGORespawnTime(GetDbGuid());
-
-            // ready to respawn
-            if (m_respawnTime && m_respawnTime <= time(nullptr))
-            {
-                m_respawnTime = 0;
-                map->GetPersistentState()->SaveGORespawnTime(GetDbGuid(), 0);
-            }
-        }
-        else
-        {
-            m_spawnedByDefault = false;
-            m_respawnDelay = -data->spawntimesecsmin;
-            m_respawnTime = 0;
-        }
+        m_spawnedByDefault = false;
+        m_respawnDelay = -data->spawntimesecsmin;
+        m_respawnTime = 0;
     }
 
     map->Add(this);
@@ -1031,7 +1033,10 @@ void GameObject::SetOwnerGuid(ObjectGuid guid)
 
 Unit* GameObject::GetOwner() const
 {
-    return ObjectAccessor::GetUnit(*this, GetOwnerGuid());
+    if (!IsInWorld())
+        return nullptr;
+
+    return GetMap()->GetUnit(GetOwnerGuid());
 }
 
 WorldObject* GameObject::GetSpawner() const
@@ -1108,9 +1113,9 @@ bool GameObject::isVisibleForInState(Player const* u, WorldObject const* viewPoi
     if (!IsInWorld() || !u->IsInWorld())
         return false;
 
-    // Transport always visible at this step implementation
-    if (IsMoTransport() && IsInMap(u))
-        return true;
+    // invisible at client always
+    if (!GetGOInfo()->displayId)
+        return false;
 
     // quick check visibility false cases for non-GM-mode
     if (!u->IsGameMaster())
@@ -1177,6 +1182,9 @@ bool GameObject::isVisibleForInState(Player const* u, WorldObject const* viewPoi
             }
         }
     }
+
+    if (GetVisibilityData().IsInfiniteVisibility() && InSamePhase(viewPoint))
+        return true;
 
     // check distance
     return IsWithinDistInMap(viewPoint, GetVisibilityData().GetVisibilityDistance(), false);
@@ -1273,7 +1281,7 @@ GameObject* GameObject::SummonLinkedTrapIfAny() const
         return nullptr;
 
     GameObject* linkedGO = new GameObject;
-    uint32 lowGuid = GetMap()->GenerateLocalLowGuid(HIGHGUID_GAMEOBJECT);
+    uint32 lowGuid = GetMap()->GenerateLocalLowGuid(HIGHGUID_GAMEOBJECT, linkedEntry);
     if (!linkedGO->Create(lowGuid, lowGuid, linkedEntry, GetMap(),
                           GetPositionX(), GetPositionY(), GetPositionZ(), GetOrientation(), 0.0f, 0.0f, 0.0f, 0.0f, GO_ANIMPROGRESS_DEFAULT, GO_STATE_READY))
     {
@@ -1421,6 +1429,61 @@ void GameObject::SwitchDoorOrButton(bool activate, bool alternative /* = false *
         SetGoState(GO_STATE_READY);
 }
 
+bool GameObject::CanUseNow(Player const* player) const
+{
+    switch (GetGoType())
+    {
+        case GAMEOBJECT_TYPE_SUMMONING_RITUAL:
+        {
+            SpellEntry const* spellInfo = sSpellTemplate.LookupEntry<SpellEntry>(m_goInfo->summoningRitual.spellId);
+            if (spellInfo && spellInfo->HasAttribute(SPELL_ATTR_NOT_IN_COMBAT_ONLY_PEACEFUL) && player->IsInCombat())
+                return false;
+
+            WorldObject const* owner = GetOwner();
+            if (owner && owner->IsPlayer())
+            {
+                Player const* ownerPlayer = static_cast<Player const*>(owner);
+                if (!player->IsInGroup(ownerPlayer, false))
+                    return false;
+            }
+            break;
+        }
+    }
+
+    if (!GetGOInfo()->GetLockId())
+    {
+        // mounted and cannot unmount
+        if (player->GetMountID() && !GetGOInfo()->IsUsableMounted() && (player->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_TAXI_FLIGHT) || !player->IsClientControlled()))
+            return false;
+
+        // We can't interact with anyone while being shapeshifted, unless form flags allow us to do so
+        if (player->IsShapeShifted())
+        {
+            if (SpellShapeshiftFormEntry const* formEntry = sSpellShapeshiftFormStore.LookupEntry(player->GetShapeshiftForm()))
+            {
+                // meant to have an can unshift check here
+                if (!(formEntry->flags1 & SHAPESHIFT_FLAG_CAN_NPC_INTERACT) && (player->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_TAXI_FLIGHT) || !player->IsClientControlled() || (formEntry->flags1 & SHAPESHIFT_FLAG_DONT_AUTO_UNSHIFT) != 0))
+                    return false;
+            }
+            else
+                return false;
+        }
+    }
+
+    // client checks this but needs recheck
+    if (!GetGOInfo()->IsUsableInCombat() && player->IsInCombat())
+        return false;
+
+    // client checks this but needs recheck
+    if (GetGOInfo()->CannotBeUsedUnderImmunity() && player->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE))
+        return false;
+
+    if (HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_LOCKED) && !GetSpellForLock(player)) // we should not allow use of a locked GO
+        return false;
+
+    return true;
+}
+
 void GameObject::Use(Unit* user, SpellEntry const* spellInfo)
 {
     // user must be provided
@@ -1565,8 +1628,14 @@ void GameObject::Use(Unit* user, SpellEntry const* spellInfo)
                 caster = nullptr;
 
             if (goInfo->trap.spellId)
-                if (CastSpell(caster, user, goInfo->trap.spellId, TRIGGERED_OLD_TRIGGERED, nullptr, nullptr, GetObjectGuid()) != SPELL_CAST_OK)
+            {
+                SpellEntry const* spellInfo = sSpellTemplate.LookupEntry<SpellEntry>(goInfo->trap.spellId);
+                if (spellInfo && spellInfo->SpellFamilyName == SPELLFAMILY_HUNTER) // hunter traps confirmed
+                    caster = nullptr;
+
+                if (CastSpell(caster, user, spellInfo, TRIGGERED_OLD_TRIGGERED, nullptr, nullptr, GetObjectGuid()) != SPELL_CAST_OK)
                     return;
+            }
             // use template cooldown if provided
             m_cooldownTime = time(nullptr) + (goInfo->trap.cooldown ? goInfo->trap.cooldown : uint32(4));
 
@@ -1899,15 +1968,18 @@ void GameObject::Use(Unit* user, SpellEntry const* spellInfo)
 
             spellId = info->spellcaster.spellId;
             spellCaster = this;
+            if (spellId == 46841) // sends only spell GO
+                triggeredFlags |= TRIGGERED_OLD_TRIGGERED;
 
-            onSuccess = [&]()
+            // called after the switch, once the spell has started: capture by value only
+            onSuccess = [this, charges = info->spellcaster.charges]()
             {
                 AddUse();
 
                 // Previously we locked all spellcasters on use with no real indication why
                 // or timeout of the locking. Now only doing it on it being consumed to prevent further use.
                 // spellcaster GOs like city portals should never be locked
-                if (info->spellcaster.charges > 0 && !GetUseCount())
+                if (charges > 0 && !GetUseCount())
                     SetUInt32Value(GAMEOBJECT_FLAGS, GO_FLAG_LOCKED);
             };
             break;
@@ -2620,22 +2692,29 @@ SpellEntry const* GameObject::GetSpellForLock(Player const* player) const
 
         for (auto&& playerSpell : player->GetSpellMap())
             if (SpellEntry const* spellInfo = sSpellTemplate.LookupEntry<SpellEntry>(playerSpell.first))
-                for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
-                    if (spellInfo->Effect[i] == SPELL_EFFECT_OPEN_LOCK && ((uint32)spellInfo->EffectMiscValue[i]) == lock->Index[i])
-                        if (player->CalculateSpellEffectValue(nullptr, spellInfo, SpellEffectIndex(i), nullptr) >= int32(lock->Skill[i]))
+                for (uint32 effIdx = 0; effIdx < MAX_EFFECT_INDEX; ++effIdx)
+                    if (spellInfo->Effect[effIdx] == SPELL_EFFECT_OPEN_LOCK && ((uint32)spellInfo->EffectMiscValue[effIdx]) == lock->Index[i])
+                    {
+                        uint32 minRequiredSkill;
+                        if (lock->Skill[i])
+                            minRequiredSkill = lock->Skill[i];
+                        else
+                            minRequiredSkill = GetLevel() * 5;
+                        if (player->CalculateSpellEffectValue(nullptr, spellInfo, SpellEffectIndex(effIdx), nullptr) >= int32(minRequiredSkill))
                             return spellInfo;
+                    }
     }
 
     return nullptr;
 }
 
-std::pair<float, float> GameObject::GetClosestChairSlotPosition(Unit* user) const
+std::pair<float, float> GameObject::GetClosestChairSlotPosition(Unit const* user) const
 {
     float outX, outY;
     // check if the db is sane
     if (GetGOInfo()->chair.slots > 0)
     {
-        float lowestDist = DEFAULT_VISIBILITY_DISTANCE;
+        float lowestDist = std::numeric_limits<float>::max();
 
         float x_lowest = GetPositionX();
         float y_lowest = GetPositionY();
@@ -2745,6 +2824,23 @@ void GameObject::ClearGameObjectGroup()
     if (m_goGroup)
         m_goGroup->RemoveObject(this);
     m_goGroup = nullptr;
+}
+
+void GameObject::UpdateNextUpdateTime()
+{
+    // If we already have next update time don't reset it (movement mutation should do it)
+    if (m_nextUpdateTime)
+        return;
+
+    if (!m_events.IsEmpty() || m_AI)
+        SetNextUpdateTime(1);
+    else if (GetGOInfo()->IsSlowUpdateObject())
+        SetNextUpdateTime(urand(500, 1000));
+}
+
+uint32 GameObject::ShouldPerformObjectUpdate(uint32 const diff)
+{
+    return WorldObject::ShouldPerformObjectUpdate(diff);
 }
 
 QuaternionData GameObject::GetWorldRotation() const

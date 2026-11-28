@@ -30,10 +30,12 @@ class PathFinder;
 class TargetedMovementGeneratorBase
 {
     public:
-        TargetedMovementGeneratorBase(Unit& target) { i_target.link(&target, this); }
+        TargetedMovementGeneratorBase(Unit& owner, Unit& target) : i_owner(owner) { i_target.link(&target, this); }
         void stopFollowing() { }
         void SetNewTarget(Unit& target) { i_target.link(&target, this); }
+        Unit& GetOwner() const { return i_owner; }
     protected:
+        Unit& i_owner;
         FollowerReference i_target;
 };
 
@@ -42,8 +44,8 @@ class TargetedMovementGeneratorMedium
     : public MovementGeneratorMedium< T, D >, public TargetedMovementGeneratorBase
 {
     protected:
-        TargetedMovementGeneratorMedium(Unit& target, float offset, float angle) :
-            TargetedMovementGeneratorBase(target),
+        TargetedMovementGeneratorMedium(Unit& owner, Unit& target, float offset, float angle) :
+            TargetedMovementGeneratorBase(owner, target),
             i_recheckDistance(0),
             i_offset(offset), i_angle(angle),
             i_speedChanged(false), i_targetReached(false),
@@ -110,8 +112,8 @@ class ChaseMovementGenerator : public TargetedMovementGeneratorMedium<Unit, Chas
     using TargetedMovementGeneratorMedium<Unit, ChaseMovementGenerator>::i_offset;
     using TargetedMovementGeneratorMedium<Unit, ChaseMovementGenerator>::i_angle;
     public:
-        ChaseMovementGenerator(Unit& target, float offset, float angle, bool moveFurther = true, bool walk = false, bool combat = true)
-            : TargetedMovementGeneratorMedium<Unit, ChaseMovementGenerator >(target, offset, angle),
+        ChaseMovementGenerator(Unit& owner, Unit& target, float offset, float angle, bool moveFurther = true, bool walk = false, bool combat = true)
+            : TargetedMovementGeneratorMedium<Unit, ChaseMovementGenerator >(owner, target, offset, angle),
             m_moveFurther(moveFurther), m_walk(walk), m_combat(combat), m_reachable(true),
             m_fanningEnabled(true), m_backpedalEnabled(true), m_closenessAndFanningTimer(0), m_closenessExpired(false), m_currentMode(CHASE_MODE_NORMAL) {}
         ~ChaseMovementGenerator() {}
@@ -130,7 +132,7 @@ class ChaseMovementGenerator : public TargetedMovementGeneratorMedium<Unit, Chas
         bool _lostTarget(Unit& u) const;
         bool RemoveOnInvalid() const override { return false; }
         void _reachTarget(Unit&);
-        bool GetResetPosition(Unit& /*u*/, float& /*x*/, float& /*y*/, float& /*z*/, float& /*o*/) const override { return false; }
+        bool GetResetPosition(Unit& /*u*/, Position& /*pos*/) const override { return false; }
         void HandleMovementFailure(Unit& owner) override;
 
         ChaseMovementMode GetCurrentMode() const { return m_currentMode; }
@@ -180,8 +182,8 @@ class ChaseMovementGenerator : public TargetedMovementGeneratorMedium<Unit, Chas
 class FollowMovementGenerator : public TargetedMovementGeneratorMedium<Unit, FollowMovementGenerator>
 {
     public:
-        FollowMovementGenerator(Unit& target, float offset, float angle, bool main, bool possess, bool alwaysBoost = false)
-            : TargetedMovementGeneratorMedium<Unit, FollowMovementGenerator>(target, offset, angle),
+        FollowMovementGenerator(Unit& owner, Unit& target, float offset, float angle, bool main, bool possess, bool alwaysBoost = false)
+            : TargetedMovementGeneratorMedium<Unit, FollowMovementGenerator>(owner, target, offset, angle),
               m_main(main), m_possess(possess), m_boost(alwaysBoost), m_targetMoving(false), m_targetFaced(false)
         {
             i_faceTarget = (angle == 0.0f);
@@ -195,7 +197,7 @@ class FollowMovementGenerator : public TargetedMovementGeneratorMedium<Unit, Fol
         virtual void Interrupt(Unit& owner) override;
         void Reset(Unit& owner) override;
 
-        bool GetResetPosition(Unit& owner, float& x, float& y, float& z, float& o) const override;
+        bool GetResetPosition(Unit& owner, Position& pos) const override;
 
         virtual bool EnableWalking() const;
 
@@ -249,14 +251,14 @@ class FollowMovementGenerator : public TargetedMovementGeneratorMedium<Unit, Fol
 class FormationMovementGenerator : public FollowMovementGenerator
 {
     public:
-        FormationMovementGenerator(FormationSlotDataSPtr& sData, bool main);
+        FormationMovementGenerator(Unit& owner, FormationSlotDataSPtr& sData, bool main);
         ~FormationMovementGenerator();
 
         MovementGeneratorType GetMovementGeneratorType() const override { return FORMATION_MOTION_TYPE; }
 
         bool Update(Unit&, const uint32&) override;
         void Interrupt(Unit& owner) override;
-        bool GetResetPosition(Unit&, float& x, float& y, float& z, float& o) const override;
+        bool GetResetPosition(Unit&, Position& pos) const override;
 
     protected:
         void HandleTargetedMovement(Unit& owner, const uint32& time_diff) override;

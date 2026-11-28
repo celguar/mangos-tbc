@@ -44,6 +44,9 @@ void WorldSession::HandleMoveWorldportAckOpcode(WorldPacket& /*recv_data*/)
 
 void WorldSession::HandleMoveWorldportAckOpcode()
 {
+    if (!GetPlayer())
+        return;
+
     // ignore unexpected far teleports
     if (!GetPlayer()->IsBeingTeleportedFar())
         return;
@@ -71,23 +74,9 @@ void WorldSession::HandleMoveWorldportAckOpcode()
     // get the destination map entry, not the current one, this will fix homebind and reset greeting
     MapEntry const* mEntry = sMapStore.LookupEntry(loc.mapid);
     
-    auto returnHomeFunc = [this, player = GetPlayer(), old_loc, loc]()
+    // the player is outside the world: sending it back is a far teleport, which needs no map
+    auto returnHomeFunc = [player = GetPlayer(), old_loc]()
     {
-        Map* map = nullptr;
-        // must have map in teleport
-        if (!map)
-            map = sMapMgr.CreateMap(loc.mapid, player);
-        if (!map)
-            map = sMapMgr.CreateMap(old_loc.mapid, player);
-
-        if (!map)
-        {
-            KickPlayer();
-            return;
-        }
-
-        player->SetMap(map);
-
         player->SetSemaphoreTeleportFar(false);
 
         // Teleport to previous place, if cannot be ported back TP to homebind place
@@ -112,6 +101,10 @@ void WorldSession::HandleMoveWorldportAckOpcode()
             DETAIL_LOG("WorldSession::HandleMoveWorldportAckOpcode: %s was teleported far to nonexisten battleground instance "
                        " (map:%u, x:%f, y:%f, z:%f) Trying to port him to his previous place..",
                        GetPlayer()->GetGuidStr().c_str(), loc.mapid, loc.coord_x, loc.coord_y, loc.coord_z);
+
+            // without the id of a battleground that is gone, the player cannot be sent back onto a battleground map
+            GetPlayer()->SetBattleGroundId(0, BATTLEGROUND_TYPE_NONE);
+            GetPlayer()->SetBGTeam(TEAM_NONE);
 
             returnHomeFunc();
             return;
@@ -159,100 +152,127 @@ void WorldSession::HandleMoveWorldportAckOpcode()
         if (GenericTransport* transport = map->GetTransport(GetPlayer()->m_teleportTransport))
             if (transport->GetMapId() == loc.mapid)
                 found = true;
+
+        // a player joining a transport on another map was sent where the transport stood when the teleport began: if it has
+        // left the map during the loading, the player goes back to the previous place. A passenger crossing with its transport
+        // keeps it, and the transport reaches the map through the map messages before the end of the arrival
+        if (!found && !GetPlayer()->GetTransport() && old_loc.mapid != loc.mapid)
+        {
+            GetPlayer()->m_teleportTransport = ObjectGuid();
+            GetPlayer()->m_movementInfo.ClearTransportData();
+            returnHomeFunc();
+            return;
+        }
     }
     else
         GetPlayer()->Relocate(loc.coord_x, loc.coord_y, loc.coord_z, loc.orientation);
-    auto lambda = [this, loc, old_loc, mEntry, mInstance](Map* map)
+    auto lambda = [playerGuid = GetPlayer()->GetObjectGuid(), loc, old_loc, mEntry, mInstance](Map* map)
     {
-        if (GenericTransport* transport = map->GetTransport(GetPlayer()->m_teleportTransport))
+        Player* player = ObjectAccessor::FindPlayer(playerGuid, false);
+        if (!player)
+            return;
+
+        if (GenericTransport* transport = map->GetTransport(player->m_teleportTransport))
         {
             if (transport->GetMapId() == loc.mapid)
             {
-                transport->AddPassenger(GetPlayer(), false);
-                transport->UpdatePassengerPosition(GetPlayer());
+                transport->AddPassenger(player, false);
+                transport->UpdatePassengerPosition(player);
             }
         }
-        GetPlayer()->m_teleportTransport = ObjectGuid();
+        player->m_teleportTransport = ObjectGuid();
 
-        GetPlayer()->SendInitialPacketsBeforeAddToMap();
+        player->SendInitialPacketsBeforeAddToMap();
         // the CanEnter checks are done in TeleporTo but conditions may change
         // while the player is in transit, for example the map may get full
-        if (!map->Add(GetPlayer()))
+        if (!map->Add(player))
         {
             // if player wasn't added to map, reset his map pointer!
-            GetPlayer()->ResetMap();
+            player->ResetMap();
 
             DETAIL_LOG("WorldSession::HandleMoveWorldportAckOpcode: %s was teleported far but couldn't be added to map "
                 " (map:%u, x:%f, y:%f, z:%f) Trying to port him to his previous place..",
-                GetPlayer()->GetGuidStr().c_str(), loc.mapid, loc.coord_x, loc.coord_y, loc.coord_z);
+                player->GetGuidStr().c_str(), loc.mapid, loc.coord_x, loc.coord_y, loc.coord_z);
 
             // Teleport to previous place, if cannot be ported back TP to homebind place
-            if (!GetPlayer()->TeleportTo(old_loc))
+            if (!player->TeleportTo(old_loc))
             {
                 DETAIL_LOG("WorldSession::HandleMoveWorldportAckOpcode: %s cannot be ported to his previous place, teleporting him to his homebind place...",
-                    GetPlayer()->GetGuidStr().c_str());
-                GetPlayer()->TeleportToHomebind();
+                    player->GetGuidStr().c_str());
+                player->TeleportToHomebind();
             }
             return;
         }
 
         // battleground state prepare (in case join to BG), at relogin/tele player not invited
         // only add to bg group and object, if the player was invited (else he entered through command)
-        if (_player->InBattleGround())
+        if (player->InBattleGround())
         {
             // cleanup setting if outdated
             if (!mEntry->IsBattleGroundOrArena())
             {
                 // We're not in BG
-                _player->SetBattleGroundId(0, BATTLEGROUND_TYPE_NONE);
+                player->SetBattleGroundId(0, BATTLEGROUND_TYPE_NONE);
                 // reset destination bg team
-                _player->SetBGTeam(TEAM_NONE);
+                player->SetBGTeam(TEAM_NONE);
             }
             // join to bg case
-            else if (BattleGround* bg = _player->GetBattleGround())
+            else if (BattleGround* bg = player->GetBattleGround())
             {
-                if (_player->IsInvitedForBattleGroundInstance(_player->GetBattleGroundId()))
-                    bg->AddPlayer(_player);
+                if (player->IsInvitedForBattleGroundInstance(player->GetBattleGroundId()))
+                    bg->AddPlayer(player);
             }
         }
 
-        m_anticheat->Teleport({ loc.coord_x, loc.coord_y, loc.coord_z, loc.orientation });
+        if (WorldSession* session = player->GetSession())
+            if (SessionAnticheatInterface* anticheat = session->GetAnticheat())
+                anticheat->Teleport({ loc.coord_x, loc.coord_y, loc.coord_z, loc.orientation });
 
-        GetPlayer()->SendInitialPacketsAfterAddToMap(false);
+        player->SendInitialPacketsAfterAddToMap(false);
 
         // flight fast teleport case
-        if (_player->InBattleGround())
-            _player->TaxiFlightInterrupt();
+        if (player->InBattleGround())
+            player->TaxiFlightInterrupt();
         else
-            _player->TaxiFlightResume();
+            player->TaxiFlightResume();
 
         if (mEntry->IsRaid() && mInstance)
         {
             if (time_t timeReset = sMapPersistentStateMgr.GetScheduler().GetResetTimeFor(mEntry->MapID))
             {
                 uint32 timeleft = uint32(timeReset - time(nullptr));
-                GetPlayer()->SendInstanceResetWarning(mEntry->MapID, timeleft);
+                player->SendInstanceResetWarning(mEntry->MapID, timeleft);
             }
         }
 
         // mount allow check
         if (!map->IsMountAllowed())
-            _player->RemoveSpellsCausingAura(SPELL_AURA_MOUNTED);
+            player->RemoveSpellsCausingAura(SPELL_AURA_MOUNTED);
 
-        _player->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_ENTER_WORLD);
+        player->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_ENTER_WORLD);
 
         // honorless target
-        if (GetPlayer()->pvpInfo.inPvPEnforcedArea)
-            GetPlayer()->CastSpell(GetPlayer(), 2479, TRIGGERED_OLD_TRIGGERED);
+        if (player->pvpInfo.inPvPEnforcedArea)
+            player->CastSpell(player, 2479, TRIGGERED_OLD_TRIGGERED);
 
-        _player->ResummonPetTemporaryUnSummonedIfAny();
+        player->ResummonPetTemporaryUnSummonedIfAny();
 
         // lets process all delayed operations on successful teleport
-        GetPlayer()->ProcessDelayedOperations();
+        player->ProcessDelayedOperations();
 
         // notify group after successful teleport
-        if (_player->GetGroup())
-            _player->SetGroupUpdateFlag(GROUP_UPDATE_FULL);
+        if (player->GetGroup())
+            player->SetGroupUpdateFlag(GROUP_UPDATE_FULL);
+
+        // the group rejoined during the teleport sends its list to all members now that the player is in the world,
+        // unless the player has just joined a battleground raid, which sends its own
+        if (player->IsGroupListPending())
+        {
+            player->SetGroupListPending(false);
+            if (Group* group = player->GetGroup())
+                if (!group->IsBattleGroup())
+                    group->SendUpdate();
+        }
     };
     if (found)
         lambda(map);
@@ -286,14 +306,12 @@ void WorldSession::HandleMoveTeleportAckOpcode(WorldPacket& recv_data)
 
     plMover->SetSemaphoreTeleportNear(false);
 
-    uint32 old_zone = plMover->GetZoneId();
+    // the position is the destination since the order, the zone still the one before the teleport
+    uint32 old_zone = plMover->GetCachedZoneId();
 
     WorldLocation const& dest = plMover->GetTeleportDest();
 
 #ifdef ENABLE_PLAYERBOTS
-    // send MSG_MOVE_TELEPORT to observers around old position
-    SendTeleportToObservers(dest.coord_x, dest.coord_y, dest.coord_z, dest.orientation);
-
     // interrupt moving for bot if any
     if (plMover->GetPlayerbotAI() && !plMover->GetMotionMaster()->empty())
     {
@@ -387,16 +405,18 @@ void WorldSession::HandleMovementOpcodes(WorldPacket& recv_data)
     if (!ProcessMovementInfo(movementInfo, mover, plMover, recv_data))
         return;
 
-    // CMSG opcode has no handler in client, should not be sent to others.
-    // It is sent by client when you jump and hit something on the way up,
+    // These CMSG opcodes have no handler in client, should not be sent to others.
+    // CMSG_MOVE_FALL_RESET is sent by client when you jump and hit something on the way up,
     // thus stopping upward movement and causing you to descend sooner.
-    if (opcode == CMSG_MOVE_FALL_RESET)
+    // CMSG_MOVE_CHNG_TRANSPORT is sent by client when it boards or leaves a transport.
+    // CMSG_MOVE_SET_FLY is sent by client when it starts or stops flying.
+    if (opcode == CMSG_MOVE_FALL_RESET || opcode == CMSG_MOVE_CHNG_TRANSPORT || opcode == CMSG_MOVE_SET_FLY)
         return;
 
     WorldPacket data(opcode, recv_data.size());
     data << mover->GetPackGUID();                           // write guid
     movementInfo.Write(data);                               // write data
-    mover->SendMessageToSetExcept(data, _player);
+    mover->SendMessageToAllWhoSeeMeMove(data, _player->GetObjectGuid());
 }
 
 void WorldSession::HandleForceSpeedChangeAckOpcodes(WorldPacket& recv_data)
@@ -455,7 +475,7 @@ void WorldSession::HandleForceSpeedChangeAckOpcodes(WorldPacket& recv_data)
     data << guid.WriteAsPacked();
     data << movementInfo;
     data << newspeed;
-    mover->SendMessageToSetExcept(data, _player);
+    mover->SendMessageToAllWhoSeeMeMove(data, _player->GetObjectGuid());
 
     // skip all forced speed changes except last and unexpected
     // in run/mounted case used one ACK and it must be skipped.m_forced_speed_changes[MOVE_RUN} store both.
@@ -570,7 +590,7 @@ void WorldSession::HandleMoveKnockBackAck(WorldPacket& recv_data)
     data << movementInfo.jump.sinAngle;
     data << movementInfo.jump.xyspeed;
     data << movementInfo.jump.zspeed;
-    mover->SendMessageToSetExcept(data, _player);
+    mover->SendMessageToAllWhoSeeMeMove(data, _player->GetObjectGuid());
 }
 
 void WorldSession::SendKnockBack(Unit* who, float angle, float horizontalSpeed, float verticalSpeed)
@@ -579,14 +599,16 @@ void WorldSession::SendKnockBack(Unit* who, float angle, float horizontalSpeed, 
     float vsin = sin(angle);
     float vcos = cos(angle);
 
+    uint32 const counter = GetOrderCounter();
     WorldPacket data(SMSG_MOVE_KNOCK_BACK, 9 + 4 + 4 + 4 + 4 + 4);
     data << who->GetPackGUID();
-    data << GetOrderCounter();
+    data << counter;
     data << float(vcos);                                // x direction
     data << float(vsin);                                // y direction
     data << float(horizontalSpeed);                     // Horizontal speed
     data << float(-verticalSpeed);                      // Z Movement speed (vertical)
     SendPacket(data);
+    m_anticheat->OrderSent(data.GetOpcode(), counter);
     IncrementOrderCounter();
 
     m_anticheat->KnockBack(horizontalSpeed, -verticalSpeed, vcos, vsin);
@@ -640,7 +662,7 @@ void WorldSession::HandleMoveFlagChangeOpcode(WorldPacket& recv_data)
     WorldPacket data(response, 8);
     data << guid.WriteAsPacked();
     data << movementInfo;
-    mover->SendMessageToSetExcept(data, _player);
+    mover->SendMessageToAllWhoSeeMeMove(data, _player->GetObjectGuid());
 }
 
 void WorldSession::HandleMoveRootAck(WorldPacket& recv_data)
@@ -676,11 +698,10 @@ void WorldSession::HandleMoveRootAck(WorldPacket& recv_data)
     if (!ProcessMovementInfo(movementInfo, mover, _player, recv_data))
         return;
 
-
     WorldPacket data(opcode == CMSG_FORCE_MOVE_UNROOT_ACK ? MSG_MOVE_UNROOT : MSG_MOVE_ROOT);
     data << guid.WriteAsPacked();
     data << movementInfo;
-    mover->SendMessageToSetExcept(data, _player);
+    mover->SendMessageToAllWhoSeeMeMove(data, _player->GetObjectGuid());
 }
 
 void WorldSession::HandleSummonResponseOpcode(WorldPacket& recv_data)
@@ -713,8 +734,7 @@ bool WorldSession::VerifyMovementInfo(MovementInfo const& movementInfo, Unit* mo
     if (movementInfo.HasMovementFlag(MOVEFLAG_ONTRANSPORT))
     {
         // transports size limited
-        // (also received at zeppelin/lift leave by some reason with t_* as absolute in continent coordinates, can be safely skipped)
-        if (movementInfo.GetTransportPos().x > 50 || movementInfo.GetTransportPos().y > 50 || movementInfo.GetTransportPos().z > 100)
+        if (std::fabs(movementInfo.GetTransportPos().x) > 100.0f || std::fabs(movementInfo.GetTransportPos().y) > 100.0f || std::fabs(movementInfo.GetTransportPos().z) > 100.0f)
             return false;
 
         if (!MaNGOS::IsValidMapCoord(movementInfo.GetPos().x + movementInfo.GetTransportPos().x, movementInfo.GetPos().y + movementInfo.GetTransportPos().y,
@@ -816,6 +836,13 @@ bool WorldSession::ProcessMovementInfo(MovementInfo& movementInfo, Unit* mover, 
     if (plMover && plMover->IsBeingTeleported())
         return false;
 
+    // leaving a transport sends the transport flag with an empty transport guid and the world position as offsets
+    if (movementInfo.HasMovementFlag(MOVEFLAG_ONTRANSPORT) && movementInfo.GetTransportGuid().IsEmpty())
+    {
+        movementInfo.RemoveMovementFlag(MOVEFLAG_ONTRANSPORT);
+        movementInfo.ClearTransportData();
+    }
+
     if (!VerifyMovementInfo(movementInfo, mover, recv_data.GetOpcode() == CMSG_FORCE_MOVE_UNROOT_ACK))
         return false;
 
@@ -837,7 +864,9 @@ bool WorldSession::ProcessMovementInfo(MovementInfo& movementInfo, Unit* mover, 
     }
 
     /* process position-change */
-    HandleMoverRelocation(movementInfo);
+    // a player teleported near is at the destination since the order: a move the client sent before applying it is stale
+    if (!plMover || !plMover->IsBeingTeleportedNear())
+        HandleMoverRelocation(movementInfo);
 
     // just landed from a knockback? update status
     if (plMover && plMover->IsLaunched() && (recv_data.GetOpcode() == MSG_MOVE_FALL_LAND || recv_data.GetOpcode() == MSG_MOVE_START_SWIM))
@@ -896,6 +925,7 @@ void WorldSession::ComputeNewClockDelta()
         latencyAccumulator(pair.second);
 
     uint32 latencyMedian = static_cast<uint32>(std::round(median(latencyAccumulator)));
+    m_timeSyncRoundTrip = latencyMedian;
     uint32 latencyStandardDeviation = static_cast<uint32>(std::round(sqrt(variance(latencyAccumulator))));
 
     accumulator_set<int64, features<tag::mean> > clockDeltasAfterFiltering;

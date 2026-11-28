@@ -110,7 +110,7 @@ uint32 SpawnGroup::GetGuidEntry(uint32 dbGuid) const
 
 void SpawnGroup::Update()
 {
-    Spawn(false);
+    Spawn(false, false);
 }
 
 uint32 SpawnGroup::GetEligibleEntry(std::map<uint32, uint32>& existingEntries, std::map<uint32, uint32>& minEntries)
@@ -154,9 +154,9 @@ uint32 SpawnGroup::GetEligibleEntry(std::map<uint32, uint32>& existingEntries, s
     return 0;
 }
 
-void SpawnGroup::Spawn(bool force)
+void SpawnGroup::Spawn(bool forced, bool ignoreRespawntime)
 {
-    if (!m_enabled && !force)
+    if (!m_enabled && !forced)
         return;
 
     if (m_cooldown > m_map.GetCurrentClockTime())
@@ -235,8 +235,18 @@ void SpawnGroup::Spawn(bool force)
 
     if (m_entry.Squads.empty())
     {
-        for (auto& guid : m_entry.DbGuids)
-            eligibleGuids.push_back(&guid);
+        // once picked, only reuse
+        if (m_map.IsDungeon() && m_chosenEntries.size() == m_entry.MaxCount)
+        {
+            for (auto& guid : m_entry.DbGuids)
+                if (m_chosenEntries.find(guid.DbGuid) != m_chosenEntries.end())
+                    eligibleGuids.push_back(&guid);
+        }
+        else
+        {
+            for (auto& guid : m_entry.DbGuids)
+                eligibleGuids.push_back(&guid);            
+        }
 
         for (auto& randomEntry : m_entry.RandomEntries)
         {
@@ -283,7 +293,7 @@ void SpawnGroup::Spawn(bool force)
     {
         if (m_map.GetPersistentState()->GetObjectRespawnTime(GetObjectTypeId(), (*itr)->DbGuid) > now)
         {
-            if (!force)
+            if (!ignoreRespawntime)
             {
                 if (m_entry.MaxCount == 1) // rare mob case - prevent respawn until all are off CD
                     return;
@@ -415,7 +425,7 @@ void SpawnGroup::Spawn(bool force)
             m_map.GetPersistentState()->AddGameobjectToGrid(dbGuid, data);
         }
         AddObject(dbGuid, entry);
-        if (force || m_entry.Active || m_map.IsLoaded(x, y))
+        if (forced || m_entry.Active || m_entry.Large || m_map.IsLoaded(x, y))
         {
             if (GetObjectTypeId() == TYPEID_UNIT)
                 WorldObject::SpawnCreature(dbGuid, &m_map, entry);
@@ -504,7 +514,7 @@ std::string SpawnGroup::to_string() const
 }
 
 
-CreatureGroup::CreatureGroup(SpawnGroupEntry const& entry, Map& map) : SpawnGroup(entry, map, uint32(TYPEID_UNIT))
+CreatureGroup::CreatureGroup(SpawnGroupEntry const& entry, Map& map) : SpawnGroup(entry, map, uint32(TYPEID_UNIT)), m_evading(false)
 {
     if (entry.Formation)
         m_formationData = std::make_shared<FormationData>(this, *(entry.Formation.get()));
@@ -547,10 +557,9 @@ void CreatureGroup::TriggerLinkingEvent(uint32 event, Unit* target)
                 uint32 dbGuid = data.first;
                 if (Creature* creature = m_map.GetCreature(dbGuid))
                 {
-                    creature->AddThreat(target);
-                    target->AddThreat(creature);
-                    target->SetInCombatWith(creature);
-                    target->GetCombatManager().TriggerCombatTimer(creature);
+                    // linking call constitutes call for assistance
+                    creature->SetNoCallAssistance(true);
+                    creature->EngageInCombatWith(target);
                 }
             }
 
@@ -566,13 +575,23 @@ void CreatureGroup::TriggerLinkingEvent(uint32 event, Unit* target)
         case CREATURE_GROUP_EVENT_EVADE:
             if ((m_entry.Flags & CREATURE_GROUP_EVADE_TOGETHER) != 0)
             {
-                for (auto& data : m_objects)
+                if (m_evading)
+                    return;
+
+                m_evading = true;
+
+                // target is the member whose evade raised this event
+                // a member that dies or despawns during an evade leaves m_objects, so iterate over a copy
+                auto objects = m_objects;
+                for (auto& data : objects)
                 {
                     uint32 dbGuid = data.first;
                     if (Creature* creature = m_map.GetCreature(dbGuid))
-                        if (!creature->GetCombatManager().IsEvadingHome())
+                        if (creature != target && HasGroupMember(creature) && !creature->GetCombatManager().IsEvadingHome())
                             creature->AI()->EnterEvadeMode();
                 }
+
+                m_evading = false;
             }
             break;
         case CREATURE_GROUP_EVENT_HOME:
@@ -696,6 +715,12 @@ void CreatureGroup::ClearRespawnTimes()
     time_t now = time(nullptr);
     for (auto& data : m_entry.DbGuids)
         m_map.GetPersistentState()->SaveObjectRespawnTime(GetObjectTypeId(), data.DbGuid, now);
+}
+
+bool SpawnGroup::HasStringId(const std::string& stringId) const
+{
+    uint32 stringIdId = m_map.GetMapDataContainer().GetStringId(stringId);
+    return m_entry.StringId == stringIdId;
 }
 
 GameObjectGroup::GameObjectGroup(SpawnGroupEntry const& entry, Map& map) : SpawnGroup(entry, map, uint32(TYPEID_GAMEOBJECT))
@@ -874,14 +899,14 @@ void FormationData::ClearMoveGen()
 
 Unit* FormationData::GetMaster()
 {
-    if (m_slotsMap.begin() != m_slotsMap.end() && m_slotsMap.begin()->first == 0)
+    if (!m_slotsMap.empty() && m_slotsMap.begin()->first == 0)
         return m_slotsMap.begin()->second->GetOwner();
     return nullptr;
 }
 
 void FormationData::SetMasterMovement()
 {
-    auto newMaster = m_slotsMap.at(0)->GetOwner();
+    auto newMaster = GetMaster();
 
     if (!newMaster)
         return;

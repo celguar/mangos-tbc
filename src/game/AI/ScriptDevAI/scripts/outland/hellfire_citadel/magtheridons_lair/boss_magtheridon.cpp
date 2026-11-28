@@ -265,6 +265,12 @@ struct boss_magtheridonAI : public CombatAI
         }
     }
 
+    void OnSpellInterrupt(SpellEntry const* spellInfo) override
+    {
+        if (spellInfo->Id == SPELL_BLASTNOVA)
+            m_creature->AddCooldown(*sSpellTemplate.LookupEntry<SpellEntry>(SPELL_BLASTNOVA)); // will use spell list cooldown
+    }
+
     void ExecuteAction(uint32 action) override
     {
         switch (action)
@@ -376,6 +382,7 @@ bool GOUse_go_manticron_cube(Player* player, GameObject* go)
     return true;
 }
 
+// 30410 - Shadow Grasp
 struct ShadowGraspCube : public AuraScript
 {
     void OnApply(Aura* aura, bool apply) const override
@@ -395,6 +402,7 @@ struct ShadowGraspCube : public AuraScript
     }
 };
 
+// 30166 - Shadow Grasp
 struct ShadowGraspMagth : public AuraScript
 {
     void OnApply(Aura* aura, bool apply) const override
@@ -416,6 +424,7 @@ struct ShadowGraspMagth : public AuraScript
     }
 };
 
+// 30658 - Quake
 struct QuakeMagth : public SpellScript
 {
     void OnEffectExecute(Spell* spell, SpellEffectIndex /*effIdx*/) const override
@@ -425,12 +434,34 @@ struct QuakeMagth : public SpellScript
     }
 };
 
+// 30629 - Debris
+struct DebrisMagtheridonTargeting : public SpellScript
+{
+    bool OnCheckTarget(const Spell* /*spell*/, Unit* target, SpellEffectIndex /*eff*/) const override
+    {
+        if (!target->IsPlayer())
+            return false;
+
+        return true;
+    }
+
+    void OnEffectExecute(Spell* spell, SpellEffectIndex /*effIdx*/) const override
+    {
+        Unit* target = spell->GetUnitTarget();
+        if (!target)
+            return;
+
+        target->CastSpell(nullptr, SPELL_DEBRIS_2, TRIGGERED_OLD_TRIGGERED);
+    }
+};
+
+// 30632 - Debris
 struct DebrisMagtheridon : public AuraScript
 {
     void OnPersistentAreaAuraEnd(DynamicObject* dynGo) const override
     {
         if (Unit* owner = dynGo->GetCaster())
-            owner->CastSpell(nullptr, 30631, TRIGGERED_OLD_TRIGGERED, nullptr, nullptr, dynGo->GetObjectGuid());
+            owner->CastSpell(nullptr, SPELL_DEBRIS_DAMAGE, TRIGGERED_OLD_TRIGGERED, nullptr, nullptr, dynGo->GetObjectGuid());
     }
 };
 
@@ -455,5 +486,6 @@ void AddSC_boss_magtheridon()
     RegisterSpellScript<ShadowGraspCube>("spell_shadow_grasp_cube");
     RegisterSpellScript<ShadowGraspMagth>("spell_shadow_grasp_magtheridon");
     RegisterSpellScript<QuakeMagth>("spell_quake_magtheridon");
+    RegisterSpellScript<DebrisMagtheridonTargeting>("spell_magtheridon_debris_targeting");
     RegisterSpellScript<DebrisMagtheridon>("spell_magtheridon_debris");
 }

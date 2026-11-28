@@ -58,12 +58,7 @@ enum
     POINT_CONSUME           = 0,
 };
 
-struct Location
-{
-    float m_fX, m_fY, m_fZ;
-};
-
-static const Location resetPoint = { -8582.0f, 2047.0f, -1.62f };
+static const Position resetPoint = { -8582.0f, 2047.0f, -1.62f, 0.0 };
 
 enum RoyaltyActions
 {
@@ -80,7 +75,7 @@ struct boss_silithidRoyaltyAI : public CombatAI
         AddCustomAction(ROYALTY_DEVOUR_DELAY, true, [&]() { HandleDevourDelay(); });
         m_creature->GetCombatManager().SetLeashingCheck([&](Unit* /*unit*/, float /*x*/, float /*y*/, float /*z*/) -> bool
         {
-            return m_creature->GetDistance(resetPoint.m_fX, resetPoint.m_fY, resetPoint.m_fZ, DIST_CALC_COMBAT_REACH) < 10.0f;
+            return m_creature->GetDistance(resetPoint.x, resetPoint.y, resetPoint.z, DIST_CALC_COMBAT_REACH) < 10.0f;
         });
     }
 
@@ -197,14 +192,12 @@ enum KriActions
 
 struct boss_kriAI : public boss_silithidRoyaltyAI
 {
-    boss_kriAI(Creature* creature) : boss_silithidRoyaltyAI(creature, KRI_ACTION_MAX), m_instance(static_cast<ScriptedInstance*>(creature->GetInstanceData()))
+    boss_kriAI(Creature* creature) : boss_silithidRoyaltyAI(creature, KRI_ACTION_MAX)
     {
         AddCombatAction(KRI_CLEAVE, 4000, 8000);
         AddCombatAction(KRI_TOXIC_VOLLEY, 6000, 30000);
         AddCombatAction(KRI_THRASH, 6u * IN_MILLISECONDS);
     }
-
-    ScriptedInstance* m_instance;
 
     void Reset() override
     {
@@ -250,14 +243,12 @@ enum VemActions
 
 struct boss_vemAI : public boss_silithidRoyaltyAI
 {
-    boss_vemAI(Creature* creature) : boss_silithidRoyaltyAI(creature, VEM_ACTION_MAX), m_instance(static_cast<ScriptedInstance*>(creature->GetInstanceData()))
+    boss_vemAI(Creature* creature) : boss_silithidRoyaltyAI(creature, VEM_ACTION_MAX)
     {
         AddCombatAction(VEM_CHARGE, urand(15, 27) * IN_MILLISECONDS);
         AddCombatAction(VEM_KNOCK_AWAY, urand(10, 20) * IN_MILLISECONDS);
         AddCombatAction(VEM_KNOCK_DOWN, urand(5, 8) * IN_MILLISECONDS);
     }
-
-    ScriptedInstance* m_instance;
 
     void Reset() override
     {
@@ -307,15 +298,13 @@ enum YaujActions
 
 struct boss_yaujAI : public boss_silithidRoyaltyAI
 {
-    boss_yaujAI(Creature* creature) : boss_silithidRoyaltyAI(creature, YAUJ_ACTION_MAX), m_instance(static_cast<ScriptedInstance*>(creature->GetInstanceData()))
+    boss_yaujAI(Creature* creature) : boss_silithidRoyaltyAI(creature, YAUJ_ACTION_MAX)
     {
         AddCombatAction(YAUJ_HEAL, urand(20, 30) * IN_MILLISECONDS);
         AddCombatAction(YAUJ_DISPEL, urand(10, 30) * IN_MILLISECONDS);
         AddCombatAction(YAUJ_FEAR, urand(12, 24) * IN_MILLISECONDS);
         AddCombatAction(YAUJ_RAVAGE, 12u * IN_MILLISECONDS);
     }
-
-    ScriptedInstance* m_instance;
 
     void Reset() override
     {
