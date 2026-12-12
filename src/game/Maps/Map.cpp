@@ -1428,6 +1428,13 @@ void Map::Remove(Player* player, bool remove)
     m_objectsToClientCreateUpdate.erase({ player , player->GetObjectGuid() });
     m_objectsToClientMovementUpdate.erase(player);
 
+    // merge artifact fix: null out any stale visibility-snapshot entry for this player so
+    // the guarded UpdateVisibility() call site skips it (upstream's m_visibilityCheckedObjects
+    // was never cleaned on player removal -> dangling Object* -> __purecall -> abort).
+    for (auto& checked : m_visibilityCheckedObjects)
+        if (checked.second == static_cast<Object*>(player))
+            checked.second = nullptr;
+
     // this may be called during Map::Update
     // after decrement+unlink, ++m_mapRefIter will continue correctly
     // when the first element of the list is being removed
@@ -1511,6 +1518,13 @@ void Map::Remove(T* obj, bool remove)
     m_objectsToClientUpdate.erase(obj);
     m_objectsToClientCreateUpdate.erase({ obj, obj->GetObjectGuid() });
     m_objectsToClientMovementUpdate.erase(obj);
+
+    // merge artifact fix: null out any stale visibility-snapshot entry for this object so
+    // the guarded UpdateVisibility() call site skips it (upstream's m_visibilityCheckedObjects
+    // was never cleaned on object removal -> dangling Object* -> __purecall -> abort).
+    for (auto& checked : m_visibilityCheckedObjects)
+        if (checked.second == static_cast<Object*>(obj))
+            checked.second = nullptr;
 
     if constexpr (std::is_base_of_v<Unit, T>)
         m_waypointingNpcs.erase(obj);
@@ -2909,8 +2923,13 @@ void Map::UpdateVisibility()
     std::sort(m_visibilityCheckedObjects.begin(), m_visibilityCheckedObjects.end());
     m_visibilityCheckedObjects.erase(std::unique(m_visibilityCheckedObjects.begin(), m_visibilityCheckedObjects.end()), m_visibilityCheckedObjects.end());
 
+    // merge artifact fix: m_visibilityCheckedObjects can hold dangling Object* when an
+    // object is removed mid-tick (upstream added this snapshot vector but the removal
+    // paths never cleaned it). Guard the virtual call so stale/null entries are skipped
+    // instead of dispatching to __purecall -> abort -> crash.
     for (auto const& checked : m_visibilityCheckedObjects)
-        checked.second->UpdateVisibility();
+        if (checked.second && checked.second->IsInWorld())
+            checked.second->UpdateVisibility();
 
     // every 400ms vs every 2000ms
     if (IsBattleGroundOrArena() ? IsUpdateObjectTick() : IsStealthTick())
