@@ -1428,6 +1428,14 @@ void Map::Remove(Player* player, bool remove)
     m_objectsToClientCreateUpdate.erase({ player , player->GetObjectGuid() });
     m_objectsToClientMovementUpdate.erase(player);
 
+    // merge artifact fix: the Player overload of Map::Remove never cleaned the large/infinite
+    // visibility sets, unlike Map::Remove<T>. A taxi-flying player (Gigantic override via
+    // FAR_VISIBLE_TAXI) sits in m_largeObjects; on logout/teleport the set kept a dangling
+    // Player* -> Map::UpdateVisibility's m_largeObjects loop called GetCarrierDepth() on freed
+    // memory -> ACCESS_VIOLATION. Erase unconditionally (erase of a non-member is a no-op).
+    m_infiniteObjects.erase(player);
+    m_largeObjects.erase(player);
+
     // merge artifact fix: null out any stale visibility-snapshot entry for this player so
     // the guarded UpdateVisibility() call site skips it (upstream's m_visibilityCheckedObjects
     // was never cleaned on player removal -> dangling Object* -> __purecall -> abort).
@@ -1505,10 +1513,13 @@ void Map::Remove(T* obj, bool remove)
     if (obj->isActiveObject())
         RemoveFromActive(obj);
 
-    if (obj->GetVisibilityData().IsInfiniteVisibility())
-        m_infiniteObjects.erase(obj);
-    else if (obj->GetVisibilityData().IsLargeVisibility())
-        m_largeObjects.erase(obj);
+    // merge artifact fix: erase unconditionally instead of gating on the current visibility
+    // type. SetVisibilityDistanceOverride skips VisiblityDistanceChanged when the object is
+    // not in world, so an object can still sit in m_largeObjects/m_infiniteObjects while its
+    // override has since been reset -> the conditional erase was skipped -> dangling pointer
+    // -> crash in Map::UpdateVisibility's build phase. std::set::erase of a non-member is a no-op.
+    m_infiniteObjects.erase(obj);
+    m_largeObjects.erase(obj);
 
     if (remove)
         obj->CleanupsBeforeDelete();
@@ -2901,6 +2912,11 @@ void Map::UpdateVisibility()
     m_visibilityCheckedObjects.clear();
     auto check = [this](Object* obj)
     {
+        // merge artifact fix: the source containers can still hold objects that left the world
+        // without being deleted (deferred removal), so skip anything null or out of world before
+        // dereferencing it in GetCarrierDepth() -> ACCESS_VIOLATION during the build phase.
+        if (!obj || !obj->IsInWorld())
+            return;
         m_visibilityCheckedObjects.emplace_back(obj->isType(TYPEMASK_WORLDOBJECT) ? static_cast<WorldObject*>(obj)->GetCarrierDepth() : 0, obj);
     };
 
@@ -2971,7 +2987,8 @@ void Map::SendObjectUpdates()
     // an object added to the map stays new until the end of its first visibility check or until its values are written:
     // the clients it is created at meanwhile get UPDATETYPE_CREATE_OBJECT2, the creation of an object that appears
     for (auto const& checked : m_visibilityCheckedObjects)
-        checked.second->SetItsNewObject(false);
+        if (checked.second)                                  // removal paths null out stale entries
+            checked.second->SetItsNewObject(false);
     m_visibilityCheckedObjects.clear();
 }
 
